@@ -1,129 +1,124 @@
-/***********************************************************************************************//**
- * \file xensiv_bgt60trxx_platform.h
+/*
+ * xensiv_bgt60trxx_platform.h
  *
- * \brief
- * XENSIV(TM) BGT60TRxx 60GHz FMCW radar sensors library platform dependencies
+ * Author: Jan Rusnak.
+ * (c) 2026 AZTech.
  *
- ***************************************************************************************************
- * \copyright
- * Copyright 2022 Infineon Technologies AG
+ * AZTech driver, substantially reworked from Infineon's original
+ * XENSIV BGT60TRxx driver.
+ *
+ * Copyright 2022 Infineon Technologies AG (original work).
  * SPDX-License-Identifier: Apache-2.0
- *
- * Licensed under the Apache License, Version 2.0 (the "License");
- * you may not use this file except in compliance with the License.
- * You may obtain a copy of the License at
- *
- *     http://www.apache.org/licenses/LICENSE-2.0
- *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
- **************************************************************************************************/
+ * See LICENSE.
+ */
 
-#ifndef XENSIV_BGT60TRXX_PLATFORM_H_
-#define XENSIV_BGT60TRXX_PLATFORM_H_
+#ifndef XENSIV_BGT60TRXX_PLATFORM_H
+#define XENSIV_BGT60TRXX_PLATFORM_H
 
 /**
- * \addtogroup group_board_libs_platform XENSIV BGT60TRxx radar sensor platform functions
- * \{
- * XENSIV&trade; BGT60TRxx radar sensor platform functions.
+ * @file xensiv_bgt60trxx_platform.h
+ * @brief Platform interface for the XENSIV BGT60TRxx driver.
  *
- * To adapt the driver to your platform, you need to provide an implementation for the functions
- * declared in this file. See the example implementation in xensiv_bgt60trxx_mtb.c using the
- * PSoC&trade; 6 HAL.
+ * The platform implements SPI, reset pin control, delays, byte order reversal
+ * and runtime assertions. SPI transfers are synchronous. The caller owns the
+ * platform interface object and transfer buffers; they must remain valid for
+ * the duration of each call. Access to shared platform resources must be
+ * serialized. The current FreeRTOS port uses a shared SPI buffer and is
+ * intended for task context, not interrupt context. Serialize all calls
+ * that share its buffer, not merely transfers to a single sensor.
+ * The current LL assumes little-endian uint32_t storage: reversing a
+ * command word places its most significant byte first in memory. Ports
+ * to big-endian CPUs require an explicit review of the LL wire encoding.
  *
+ * SPI return codes are defined in xensiv_bgt60trxx.h.
  */
 
 #include <stdint.h>
 #include <stdbool.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
 /**
- * @brief Platform-specific function that sets the output value of the RST pin.
+ * @brief Set the sensor RST pin level.
  *
- * @param[in] iface Platform SPI interface object
- * @param[in] val The value to be set (high = true, low = false)
+ * @param[in] iface Platform interface.
+ * @param[in] val Pin level (true = high, false = low).
  */
-void xensiv_bgt60trxx_platform_rst_set(const void* iface, bool val);
+void xensiv_bgt60trxx_platform_rst_set(const void *iface, bool val);
 
 /**
- * @brief Platform-specific function that performs a SPI write/read transfer to
- * the register file of the sensor.
- * Synchronously write a block of data out and receive a block of data in.
- * If the data that will be received is not important, pass NULL as rx_data.
- * If the data that will be transmitted is not important, pass NULL as tx_data.
- * Note that passing NULL as rxBuffer and txBuffer are considered invalid cases.
+ * @brief Perform a synchronous full-duplex SPI register transfer.
  *
- * @param[in] iface Platform SPI interface object.
- * @param[in] tx_data The pointer of the buffer with data to transmit.
- * @param[in] rx_data The pointer to the buffer to store received data.
- * @param[in] len The number of data elements to transmit and receive.
- * @return XENSIV_BGT60TRXX_STATUS_OK if the transfer is completed without errors,
- * otherwise returns XENSIV_BGT60TRXX_STATUS_COM_ERROR.
+ * Keep chip select asserted for the entire transfer. Either buffer may be
+ * NULL, but not both. A NULL transmit buffer selects dummy bytes (0xff
+ * in the supplied port); a NULL receive buffer discards incoming data.
+ * Each non-NULL buffer must hold at least len bytes, in SPI wire order.
+ * The current port uses an in-place LL SPI transfer with an internal
+ * buffer. The platform must complete or stop the transfer before return;
+ * receive data is valid only on success.
+ *
+ * @param[in] iface Platform interface.
+ * @param[in] tx_data Transmit buffer, or NULL.
+ * @param[out] rx_data Receive buffer, or NULL.
+ * @param[in] len Positive number of bytes to transmit and receive, within platform limits.
+ * @return XENSIV_BGT60TRXX_STATUS_OK on success or
+ * XENSIV_BGT60TRXX_STATUS_COM_ERROR on SPI failure.
  */
-int32_t xensiv_bgt60trxx_platform_spi_transfer(void* iface,
-                                               uint8_t* tx_data,
-                                               uint8_t* rx_data,
-                                               uint32_t len);
+int32_t xensiv_bgt60trxx_platform_spi_transfer(void *iface, uint8_t *tx_data, uint8_t *rx_data, uint32_t len);
 
 /**
- * @brief Platform-specific function that performs a SPI burst read to
- * receive a block of data from sensor FIFO.
- * ADC samples are stored in the sensor FIFO using 12bits.
- * It is expected to use SPI read transfers with a word length of 12bits.
- * It is expected to drive TX high while data is read in from RX.
+ * @brief Read 12-bit ADC samples from the sensor FIFO in SPI burst mode.
  *
- * @param[in] iface Platform SPI interface object.
- * @param[in] fifo_cmd The pointer to the fifo read cmd word.
- * @param[in] rx_data The pointer to the buffer to store the received data.
- * @param[in] len The number of FIFO data elements of 12bits to receive.
- * @return XENSIV_BGT60TRXX_STATUS_OK if the read is completed without errors,
- * otherwise returns XENSIV_BGT60TRXX_STATUS_COM_ERROR.
+ * Transmit the four-byte command and read the FIFO payload with chip select
+ * asserted continuously. Drive MOSI high while reading the payload. Two
+ * samples occupy three bytes on the wire; unpack each sample into the low
+ * 12 bits of one uint16_t element. On success, the command buffer contains
+ * the received GSR0 error/mode bits in bits 3:0 of the numeric *fifo_cmd
+ * value, as required by the driver. The supplied little-endian port
+ * obtains this by receiving the four header bytes in place.
+ * On failure the command and sample buffers may be modified and are invalid.
+ * Complete or stop the transfer before returning. The caller must not
+ * reuse either buffer while the transfer is in progress.
+ *
+ * @param[in] iface Platform interface.
+ * @param[in,out] fifo_cmd Non-NULL four-byte burst command in SPI byte order on input;
+ * received status in the low bits on output.
+ * @param[out] rx_data Non-NULL buffer for at least len uint16_t samples, disjoint from fifo_cmd.
+ * @param[in] len Number of 12-bit samples (positive and even, within platform limits).
+ * @return XENSIV_BGT60TRXX_STATUS_OK on success or
+ * XENSIV_BGT60TRXX_STATUS_COM_ERROR on SPI failure.
  */
-int32_t xensiv_bgt60trxx_platform_spi_fifo_read(void* iface,
-						uint32_t *fifo_cmd,
-                                                uint16_t* rx_data,
-                                                uint32_t len);
+int32_t xensiv_bgt60trxx_platform_spi_fifo_read(void *iface, uint32_t *fifo_cmd, uint16_t *rx_data, uint32_t len);
 
 /**
- * @brief Platform-specific function that waits for a specified time period in milliseconds.
+ * @brief Delay for at least the requested duration for nonzero ms.
  *
- * @param[in] ms Number of milliseconds to wait for.
+ * Account for timer/tick phase and resolution so that the actual delay
+ * is not shorter than requested. Scheduling may extend the delay. The
+ * supplied FreeRTOS port delegates to ms_to_os_ticks() and vTaskDelay();
+ * the target conversion must satisfy this minimum-delay contract.
+ *
+ * @param[in] ms Delay in milliseconds.
  */
 void xensiv_bgt60trxx_platform_delay(uint32_t ms);
 
 /**
- * @brief Platform-specific function to reverse the byte order (32 bits).
- * A sample implementation would look like
- * \code
- *  return (((x & 0x000000ffUL) << 24) |
- *          ((x & 0x0000ff00UL) <<  8) |
- *          ((x & 0x00ff0000UL) >>  8) |
- *          ((x & 0xff000000UL) >> 24));
- * \endcode
+ * @brief Reverse the byte order of a 32-bit value (unconditional byte swap).
  *
  * @param[in] x Value to reverse.
- * @return Reversed value.
+ * @return Value with reversed byte order.
  */
 uint32_t xensiv_bgt60trxx_platform_word_reverse(uint32_t x);
 
 /**
- * @brief Platform-specific function that implements a runtime assertion; used to verify the
- * assumptions made by the program and take appropriate actions if the assumption is false.
+ * @brief Check a runtime assertion.
  *
- * @param[in] expr Expression to be verified.
+ * A false expression indicates a fatal programming error. On false, the
+ * implementation must not return control to its caller, even in release
+ * builds; the driver relies on this contract before dereferencing pointers
+ * or accessing hardware. On true, the function returns normally. The
+ * current port delegates failure to the fatal error handler.
+ *
+ * @param[in] expr Assertion expression (true on success).
  */
 void xensiv_bgt60trxx_platform_assert(bool expr);
 
-#ifdef __cplusplus
-}
 #endif
-
-/** \} group_board_libs_platform */
-
-#endif // ifndef XENSIV_BGT60TRXX_PLATFORM_H_

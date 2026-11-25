@@ -13,19 +13,39 @@
 #include <gentyp.h>
 #include "sysconf.h"
 #include "board.h"
-#include <mmio.h>
 #include "msgconf.h"
 #include "criterr.h"
 #include "cmdln.h"
-#include "hwerr.h"
-#include "spi.h"
-#include "pio.h"
+#include "spi_hal.h"
+#include "gpio_hal.h"
 #include "tools.h"
 #include "xensiv_bgt60trxx_platform.h"
 #include "xensiv_bgt60trxx.h"
 #include "bgt60utr_xensiv_test.h"
 
-#if BGT60UTR_SENSOR_MODE == BGT60UTR_XENSIV_TEST_MODE
+#if !defined(BGT60UTR_SENSOR_MODE) || !defined(BGT60UTR_XENSIV_TEST_MODE)
+#error "BGT60UTR sensor mode configuration missing"
+#elif BGT60UTR_SENSOR_MODE == BGT60UTR_XENSIV_TEST_MODE
+
+#ifndef BGT60UTR_RESET_STM_TMO_MS
+#error "BGT60UTR_RESET_STM_TMO_MS must be defined in sysconf.h"
+#elif BGT60UTR_RESET_STM_TMO_MS <= 0
+#error "BGT60UTR_RESET_STM_TMO_MS must be positive"
+#endif
+
+#ifndef BGT60UTR_FIFO_INTR_TMO_MS
+#error "BGT60UTR_FIFO_INTR_TMO_MS must be defined in sysconf.h"
+#elif BGT60UTR_FIFO_INTR_TMO_MS <= 0
+#error "BGT60UTR_FIFO_INTR_TMO_MS must be positive"
+#endif
+
+#if BGT60UTR_SPI_SCK_HZ <= 0 || BGT60UTR_SPI_SCK_HZ >= 25000000
+#error "BGT60UTR_SPI_SCK_HZ must be positive and below 25 MHz for standard MISO"
+#endif
+
+#if BGT60UTR_SPI_DLY_BCS_NS < 9
+#error "BGT60UTR_SPI_DLY_BCS_NS must be at least 9 ns"
+#endif
 
 #define XENSIV_BGT60TRXX_CONF_DEVICE (XENSIV_DEVICE_BGT60UTR11AIP)
 #define XENSIV_BGT60TRXX_CONF_START_FREQ_HZ (61020099000)
@@ -85,18 +105,17 @@ static const uint32_t register_list[] = {
 #define NUM_SAMPLES_PER_FRAME (XENSIV_BGT60TRXX_CONF_NUM_RX_ANTENNAS *\
                                XENSIV_BGT60TRXX_CONF_NUM_CHIRPS_PER_FRAME *\
                                XENSIV_BGT60TRXX_CONF_NUM_SAMPLES_PER_CHIRP)
-#define RESET_STM_TMO_MS 5000
 #define SPI_SHORT_TRANS_MAX_BYTES 4
-#define SPI_SHORT_TRANS_NO_DMA_INTR FALSE
+#define SPI_HAL_SHORT_TRANS SPI_HAL_POLL
+#define SPI_HAL_LONG_TRANS SPI_HAL_DMA
 #define SPI_BUF_SIZE (((NUM_SAMPLES_PER_FRAME + 1) / 2) * 3)
 
 struct bgt60utr_iface {
-	struct spi_csel_dcs spi_csel;
-	struct spi_dsc *spi_bus;
-        unsigned int rst_pin;
-	Pio *rst_cont;
-        unsigned int irq_pin;
-	Pio *irq_cont;
+	struct spi_hal_dev spi;
+	unsigned int rst_pin;
+	void *rst_cont;
+	unsigned int irq_pin;
+	void *irq_cont;
 };
 
 struct bgt60utr_dev {
@@ -145,23 +164,21 @@ static void cmd_bgts(void);
  */
 void init_bgt60utr_xensiv_test(void)
 {
-	bgt60utr_dev.iface.spi_csel.ini = TRUE;
-	bgt60utr_dev.iface.spi_csel.mode = 0;
-	bgt60utr_dev.iface.spi_csel.csn = SPI_CSEL0;
-	bgt60utr_dev.iface.spi_csel.dlybct = spi_dlybct_ns(0);
-	bgt60utr_dev.iface.spi_csel.dlybs = spi_dlybs_ns(15);
-	bgt60utr_dev.iface.spi_csel.scbr = spi_scbr_hz(16000000);
-	bgt60utr_dev.iface.spi_csel.bits = SPI_8_BIT_TRANS;
-	bgt60utr_dev.iface.spi_csel.csrise = FALSE;
-	bgt60utr_dev.iface.spi_csel.no_dma_intr = SPI_SHORT_TRANS_NO_DMA_INTR;
-	bgt60utr_dev.iface.spi_csel.csel_ext = FALSE;
-	bgt60utr_dev.iface.spi_csel.csel_pin = BGT60UTR_CS_PIN;
-	bgt60utr_dev.iface.spi_csel.csel_cont = BGT60UTR_CS_CONT;
-	bgt60utr_dev.iface.spi_bus = get_spi_by_dev_id(0);
-	bgt60utr_dev.iface.rst_pin = BGT60UTR_RST_PIN;
-	bgt60utr_dev.iface.rst_cont = BGT60UTR_RST_CONT;
-	bgt60utr_dev.iface.irq_pin = BGT60UTR_IRQ_PIN;
-	bgt60utr_dev.iface.irq_cont = BGT60UTR_IRQ_CONT;
+	bgt60utr_dev.iface.spi.cfg.spi_bus_id = BGT60UTR_SPI_BUS_ID;
+	bgt60utr_dev.iface.spi.cfg.dly_bct_ns = BGT60UTR_SPI_DLY_BCT_NS;
+	bgt60utr_dev.iface.spi.cfg.dly_bcs_ns = BGT60UTR_SPI_DLY_BCS_NS;
+	bgt60utr_dev.iface.spi.cfg.sck_hz = BGT60UTR_SPI_SCK_HZ;
+	bgt60utr_dev.iface.spi.cfg.csel_num = BGT60UTR_SPI_CSEL_NUM;
+	bgt60utr_dev.iface.spi.cfg.csel_cont = gpio_hal_get_ctrl(BGT60UTR_CS_CONT_ID);
+	bgt60utr_dev.iface.spi.cfg.csel_pin = BGT60UTR_CS_PIN_ID;
+	bgt60utr_dev.iface.spi.cfg.mode = SPI_HAL_MODE0;
+	bgt60utr_dev.iface.spi.cfg.bits_trans = SPI_HAL_8_BIT_TRANS;
+	bgt60utr_dev.iface.spi.cfg.cs_rise = false;
+	spi_hal_dev_init(&bgt60utr_dev.iface.spi);
+	bgt60utr_dev.iface.rst_pin = BGT60UTR_RST_PIN_ID;
+	bgt60utr_dev.iface.rst_cont = gpio_hal_get_ctrl(BGT60UTR_RST_CONT_ID);
+	bgt60utr_dev.iface.irq_pin = BGT60UTR_IRQ_PIN_ID;
+	bgt60utr_dev.iface.irq_cont = gpio_hal_get_ctrl(BGT60UTR_IRQ_CONT_ID);
 	if (NULL == (isr_sig = xSemaphoreCreateBinary())) {
 		crit_err_exit(MALLOC_ERROR);
 	}
@@ -193,9 +210,9 @@ static gfp_t state_init(void)
 {
 	int32_t ret;
 
-	ret = xensiv_bgt60trxx_init(&bgt60utr_dev.dev, &bgt60utr_dev.iface, false);
+	ret = xensiv_bgt60trxx_init_utr11_from_reset(&bgt60utr_dev.dev, &bgt60utr_dev.iface, false);
 	if (ret != XENSIV_BGT60TRXX_STATUS_OK) {
-		msg(INF, "BGT60UTR: init() error (%s)\n", err_str(ret));
+		msg(INF, "BGT60UTR: init_utr11_from_reset() error (%s)\n", err_str(ret));
 		return ((gfp_t) state_error);
 	}
 	return ((gfp_t) state_config);
@@ -227,13 +244,17 @@ static gfp_t state_config(void)
  */
 static gfp_t state_config_intr(void)
 {
-	conf_io_pin(bgt60utr_dev.iface.irq_pin, bgt60utr_dev.iface.irq_cont,
-	            PIO_INPUT, PIO_PULL_DOWN_ON, PIO_INPUT_FILTER_OFF, PIO_SCHMITT_ON,
-		    PIO_RISING_EDGE_INTR_CFG, PIO_END_OF_FEAT);
-	if (!test_pio_intr_clbk(bgt60utr_dev.iface.irq_cont, int_isr_clbk)) {
-		if (!add_pio_intr_clbk(bgt60utr_dev.iface.irq_cont, int_isr_clbk)) {
-			crit_err_exit(UNEXP_PROG_STATE);
-		}
+	void *ctrl = bgt60utr_dev.iface.irq_cont;
+	unsigned int pin = bgt60utr_dev.iface.irq_pin;
+
+	gpio_hal_intr_disable(ctrl, pin);
+	gpio_hal_set_dir(ctrl, pin, GPIO_HAL_DIR_INPUT);
+	gpio_hal_set_pull(ctrl, pin, GPIO_HAL_PULL_DOWN);
+	gpio_hal_set_filter(ctrl, pin, GPIO_HAL_FILTER_NONE);
+	gpio_hal_set_schmitt(ctrl, pin, TRUE);
+	gpio_hal_intr_config(ctrl, pin, GPIO_HAL_INTR_LEVEL_HIGH);
+	if (!gpio_hal_isr_registered(ctrl, int_isr_clbk)) {
+		gpio_hal_isr_register(ctrl, int_isr_clbk);
 	}
 	return ((gfp_t) state_start_test);
 }
@@ -245,6 +266,7 @@ static gfp_t state_start_test(void)
 {
 	int32_t ret;
 
+	(void) xSemaphoreTake(isr_sig, 0);
 	vTaskDelay(ms_to_os_ticks(100));
 	ret = xensiv_bgt60trxx_enable_data_test_mode(&bgt60utr_dev.dev, true);
 	if (ret != XENSIV_BGT60TRXX_STATUS_OK) {
@@ -258,7 +280,7 @@ static gfp_t state_start_test(void)
 	}
 	frame_idx = 0;
 	test_word = XENSIV_BGT60TRXX_INITIAL_TEST_WORD;
-	enable_pin_intr(bgt60utr_dev.iface.irq_pin, bgt60utr_dev.iface.irq_cont);
+	gpio_hal_intr_enable(bgt60utr_dev.iface.irq_cont, bgt60utr_dev.iface.irq_pin);
 	return ((gfp_t) state_wait_intr);
 }
 
@@ -269,7 +291,10 @@ static gfp_t state_wait_intr(void)
 {
 	int32_t ret;
 
-	xSemaphoreTake(isr_sig, portMAX_DELAY);
+	if (pdTRUE != xSemaphoreTake(isr_sig, ms_to_os_ticks(BGT60UTR_FIFO_INTR_TMO_MS))) {
+		msg(INF, "BGT60UTR: FIFO interrupt timeout\n");
+		return ((gfp_t) state_error);
+	}
 	ret = xensiv_bgt60trxx_get_fifo_data(&bgt60utr_dev.dev, samples, NUM_SAMPLES_PER_FRAME);
 	if (ret != XENSIV_BGT60TRXX_STATUS_OK) {
 		msg(INF, "BGT60UTR: get_fifo_data() error (%s)\n", err_str(ret));
@@ -285,7 +310,7 @@ static gfp_t state_wait_intr(void)
 		test_word = xensiv_bgt60trxx_get_next_test_word(test_word);
 	}
         frame_idx++;
-	enable_pin_intr(bgt60utr_dev.iface.irq_pin, bgt60utr_dev.iface.irq_cont);
+	gpio_hal_intr_enable(bgt60utr_dev.iface.irq_cont, bgt60utr_dev.iface.irq_pin);
 	return ((gfp_t) state_wait_intr);
 }
 
@@ -294,8 +319,10 @@ static gfp_t state_wait_intr(void)
  */
 static gfp_t state_error(void)
 {
+	gpio_hal_intr_disable(bgt60utr_dev.iface.irq_cont, bgt60utr_dev.iface.irq_pin);
+	(void) xSemaphoreTake(isr_sig, 0);
 	msg(INF, "BGT60UTR: resetting state machine after error\n");
-	vTaskDelay(ms_to_os_ticks(RESET_STM_TMO_MS));
+	vTaskDelay(ms_to_os_ticks(BGT60UTR_RESET_STM_TMO_MS));
 	stats.stm_rst_cnt++;
 	return ((gfp_t) state_hw_reset);
 }
@@ -318,9 +345,10 @@ static BaseType_t int_isr_clbk(uint32_t status)
 {
 	BaseType_t tsk_wkn = pdFALSE;
 
-	if (status & bgt60utr_dev.iface.irq_pin && is_pin_intr_enabled(bgt60utr_dev.iface.irq_pin, bgt60utr_dev.iface.irq_cont) &&
-	    get_pin_lev(bgt60utr_dev.iface.irq_pin, bgt60utr_dev.iface.irq_cont) == HIGH) {
-		disable_pin_intr(bgt60utr_dev.iface.irq_pin, bgt60utr_dev.iface.irq_cont);
+	if ((status & bgt60utr_dev.iface.irq_pin) &&
+	    gpio_hal_is_intr_enabled(bgt60utr_dev.iface.irq_cont, bgt60utr_dev.iface.irq_pin) &&
+	    gpio_hal_get_input(bgt60utr_dev.iface.irq_cont, bgt60utr_dev.iface.irq_pin) == GPIO_HAL_HIGH) {
+		gpio_hal_intr_disable(bgt60utr_dev.iface.irq_cont, bgt60utr_dev.iface.irq_pin);
 		xSemaphoreGiveFromISR(isr_sig, &tsk_wkn);
 	}
 	return (tsk_wkn);
@@ -331,11 +359,9 @@ static BaseType_t int_isr_clbk(uint32_t status)
  */
 void xensiv_bgt60trxx_platform_rst_set(const void *iface, bool val)
 {
-	if (val) {
-		set_pin_lev(((const struct bgt60utr_iface *) iface)->rst_pin, ((const struct bgt60utr_iface *) iface)->rst_cont, HIGH);
-	} else {
-		set_pin_lev(((const struct bgt60utr_iface *) iface)->rst_pin, ((const struct bgt60utr_iface *) iface)->rst_cont, LOW);
-	}
+	const struct bgt60utr_iface *bgt_iface = iface;
+
+	gpio_hal_set_level(bgt_iface->rst_cont, bgt_iface->rst_pin, val ? GPIO_HAL_HIGH : GPIO_HAL_LOW);
 }
 
 /**
@@ -357,12 +383,9 @@ int32_t xensiv_bgt60trxx_platform_spi_transfer(void *iface, uint8_t *tx_data, ui
 	} else {
 		memset(spi_buf, 0xFF, len);
 	}
-	if (len <= SPI_SHORT_TRANS_MAX_BYTES) {
-		((struct bgt60utr_iface *) iface)->spi_csel.no_dma_intr = SPI_SHORT_TRANS_NO_DMA_INTR;
-	}
-	ret = spi_trans(((struct bgt60utr_iface *) iface)->spi_bus,
-			&((struct bgt60utr_iface *) iface)->spi_csel,
-			spi_buf, len, NULL, 0, len > SPI_SHORT_TRANS_MAX_BYTES ? TRUE : FALSE);
+	ret = spi_hal_xfer(&((struct bgt60utr_iface *) iface)->spi,
+			   len > SPI_SHORT_TRANS_MAX_BYTES ? SPI_HAL_LONG_TRANS : SPI_HAL_SHORT_TRANS,
+			   spi_buf, (int) len, NULL, 0);
 	if (ret) {
 		return (XENSIV_BGT60TRXX_STATUS_COM_ERROR);
 	}
@@ -379,26 +402,20 @@ int32_t xensiv_bgt60trxx_platform_spi_fifo_read(void *iface, uint32_t *fifo_cmd,
 {
 	int ret;
 
-	int b_len = len + len / 2;
-	if (b_len > (int) sizeof(spi_buf)) {
+	if (len > (sizeof(spi_buf) / 3U) * 2U) {
+		len = (sizeof(spi_buf) / 3U) * 2U;
 		crit_err_exit(BAD_PARAMETER);
 	}
+	int b_len = (int) (len + len / 2U);
 	memset(spi_buf, 0xFF, b_len);
-	ret = spi_trans(((struct bgt60utr_iface *) iface)->spi_bus,
-			&((struct bgt60utr_iface *) iface)->spi_csel,
-			fifo_cmd, 4, spi_buf, b_len, TRUE);
+	ret = spi_hal_xfer(&((struct bgt60utr_iface *) iface)->spi, SPI_HAL_LONG_TRANS, fifo_cmd, 4, spi_buf, b_len);
 	if (ret) {
 		return (XENSIV_BGT60TRXX_STATUS_COM_ERROR);
 	}
 	for (size_t i = 0, j = 0, r = 0; i < len / 2; i++) {
-		rx_data[r] = spi_buf[j] << 4;
-		rx_data[r] |= spi_buf[j + 1] >> 4;
-		rx_data[r] &= 0x0FFF;
-		r++;
-		rx_data[r] = spi_buf[j + 2];
-		rx_data[r] |= (spi_buf[j + 1] & 0xF) << 8;
-		rx_data[r] &= 0x0FFF;
-		r++;
+		uint32_t b = spi_buf[j + 1];
+		rx_data[r++] = (uint16_t) ((spi_buf[j] << 4) | (b >> 4));
+		rx_data[r++] = (uint16_t) (((b & 0x0fU) << 8) | spi_buf[j + 2]);
 		j += 3;
 	}
 	return (XENSIV_BGT60TRXX_STATUS_OK);

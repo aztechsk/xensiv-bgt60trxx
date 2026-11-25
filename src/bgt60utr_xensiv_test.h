@@ -1,7 +1,7 @@
 /*
  * bgt60utr_xensiv_test.h
  *
- * Autors: Jan Rusnak.
+ * Author: Jan Rusnak.
  * (c) 2025 AZTech.
  */
 
@@ -9,7 +9,52 @@
 #define BGT60UTR_XENSIV_TEST_H
 
 /**
- * init_bgt60utr_xensiv_test
+ * @file bgt60utr_xensiv_test.h
+ * @brief FreeRTOS BGT60UTR11 FIFO/LFSR data-path test via SPI and GPIO HAL.
+ *
+ * Built when BGT60UTR_SENSOR_MODE == BGT60UTR_XENSIV_TEST_MODE in sysconf.h.
+ * The STM owns one sensor descriptor, one system-lifetime task and a binary
+ * interrupt semaphore. It resets and configures the sensor, enables LFSR
+ * data-test mode and verifies every sample read from the FIFO. The diagnostic
+ * command "bgts" reports cumulative FIFO reads, sample errors and recovery
+ * restarts. A communication error, FIFO interrupt timeout or sample mismatch
+ * triggers a hardware-reset recovery after the configured delay.
+ *
+ * @section bgt60utr_xensiv_board Board configuration (board.h)
+ * - BGT60UTR_SPI_BUS_ID, BGT60UTR_SPI_CSEL_NUM: SPI HAL bus and CS identifiers.
+ * - BGT60UTR_CS_CONT_ID, BGT60UTR_CS_PIN_ID: CS controller index and pin mask.
+ * - BGT60UTR_RST_CONT_ID, BGT60UTR_RST_PIN_ID: reset controller index and pin mask.
+ * - BGT60UTR_IRQ_CONT_ID, BGT60UTR_IRQ_PIN_ID: IRQ controller index and pin mask.
+ *
+ * @section bgt60utr_xensiv_config Build configuration (sysconf.h)
+ * - BGT60UTR_SENSOR_MODE, BGT60UTR_XENSIV_TEST_MODE: mode selection.
+ * - BGT60UTR_TASK_STACK_SIZE, BGT60UTR_TASK_PRIO: task stack depth in
+ *   StackType_t units and priority.
+ * - BGT60UTR_SPI_SCK_HZ: positive requested SPI clock below 25 MHz.
+ * - BGT60UTR_SPI_DLY_BCT_NS, BGT60UTR_SPI_DLY_BCS_NS: SPI timing in ns;
+ *   CS-to-clock delay must be at least 9 ns.
+ * - BGT60UTR_FIFO_INTR_TMO_MS: positive FIFO interrupt timeout in ms.
+ * - BGT60UTR_RESET_STM_TMO_MS: positive recovery delay in ms.
+ *
+ * The STM uses mode 0, 8-bit units, standard MISO, held CS, polling for
+ * register access and DMA for FIFO bursts. IRQ is high-level triggered.
+ * The board must provide SPI pinmux, idle-high CS and an output reset pin.
+ * HAL SPI/GPIO backends and shared-bus arbitration must be available.
+ */
+
+/**
+ * @brief Initialize and start the BGT60UTR11 FIFO/LFSR test task.
+ *
+ * Initializes one SPI HAL device, creates the FIFO semaphore, registers
+ * the diagnostic command and creates the test task. Does not wait for
+ * sensor initialization or the first frame.
+ *
+ * @pre Call once at startup outside ISR context with XENSIV Test mode
+ *      selected, after board and HAL initialization. The STM must have
+ *      exclusive access to the sensor and its platform buffers.
+ * @note The SPI HAL device and RTOS objects have system lifetime; recovery
+ *       does not reallocate them. Allocation failures are fatal.
+ * @note Implemented only when XENSIV Test mode is selected.
  */
 void init_bgt60utr_xensiv_test(void);
 
