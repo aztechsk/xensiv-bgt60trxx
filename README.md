@@ -1,125 +1,272 @@
 # AZTech BGT60TRxx Driver
 
-Driver and data-path test module for Infineon XENSIV BGT60TRxx 60 GHz FMCW radar sensors.
+Embedded C low-level (LL) driver for Infineon XENSIV BGT60TRxx 60 GHz FMCW radar
+sensors, with a FreeRTOS FIFO/LFSR data-path test for the BGT60UTR11AIP.
 
-The project contains the AZTech BGT60TRxx low-level driver, substantially reworked from the [original Infineon XENSIV BGT60TRxx driver](https://github.com/Infineon/sensor-xensiv-bgt60trxx), together with an AZTech FreeRTOS test module and platform adaptation for the BGT60UTR sensor. The driver provides sensor initialization, register configuration, frame control, FIFO access and reset functions. The test module continuously verifies the complete sensor-to-MCU SPI/FIFO data path using the sensor's built-in LFSR test-data generator.
+The LL provides sensor initialization, register configuration, frame control,
+reset, FIFO status and raw 12-bit sample readout. It is substantially reworked
+from the [original Infineon driver](https://github.com/Infineon/sensor-xensiv-bgt60trxx).
+The supplied test STM exercises the digital data path from the sensor FIFO
+through SPI to MCU memory. It is not a radar measurement or signal-processing API.
 
-## Supported devices
+## Device support and verification scope
 
-- BGT60TR13C
-- BGT60UTR13D
-- BGT60UTR11
+**Hardware verification is limited to our BGT60UTR11AIP silicon:**
+DIGITAL_ID = `0x07`, RF_ID = `0x0C` (observed CHIP_ID = `0x00070C`), on the
+ATSAM4S8B board with FreeRTOS 10.2.0, a 64 MHz MCU clock and 16 MHz SPI in
+mode 0 with standard MISO (`high_speed = false`).
 
-## Features
+The LL recognizes the following device IDs. Recognition is not hardware
+qualification of a device or silicon revision.
 
-- sensor initialization and automatic device detection
-- 24-bit register read/write access over SPI
-- application of generated register configurations
-- radar frame start/stop control
-- FIFO threshold configuration
-- FIFO status and sample readout
-- software and hardware reset support
-- high-speed SPI read mode
-- FIFO LFSR test-data mode and test-sequence generator
-- FreeRTOS state-machine data-path test
-- interrupt-driven FIFO readout
-- continuous LFSR sample verification
-- automatic test recovery after communication or data errors
-- runtime test statistics through the `bgts` command
+| Device | DIGITAL_ID / RF_ID (hex) | FIFO capacity (24-bit words) | Hardware verification |
+| --- | --- | ---: | --- |
+| BGT60UTR11AIP (UTR11) | `07/0C` | 2048 | Verified on the above board in LFSR test mode |
+| BGT60UTR11 | `07/07`, `07/09`, `08/0C` | 2048 | Not verified |
+| BGT60TR13C | `03/03` | 8192 | Legacy LL support, not verified |
+| BGT60UTR13D | `06/06`, `06/0B` | 8192 | Legacy LL support, not verified |
 
-## Files
+UTR11 identification uses DIGITAL_ID bits 15:8 and RF_ID bits 7:0 of the
+version register at address `0x02` (CHIP_ID in the LL). Bits 23:16 are reserved.
+The driver does not identify individual units through the eFuse ID registers.
 
-### `xensiv_bgt60trxx.c`
+The UTR11 LL and the test STM have also been exercised using host-side mocks.
+High-speed MISO, other silicon revisions, other boards, general radar ADC
+acquisition and arbitrary register configurations have not been qualified.
+Hardware recovery paths have not been fully qualified. Hardware fault injection and final long-duration testing of
+the current revision remain separate from the normal-operation verification.
 
-AZTech BGT60TRxx low-level driver implementation.
+## Files and dependencies
 
-The driver detects the connected device from the CHIP_ID register, applies generated register configurations, controls frame generation, manages the FIFO threshold, reads FIFO samples and provides software and hardware reset functions.
+| File | Purpose |
+| --- | --- |
+| `src/xensiv_bgt60trxx.c` / `.h` | LL implementation and public API |
+| `src/xensiv_bgt60trxx_regs.h` | Register addresses and field masks; use device-specific definitions |
+| `src/xensiv_bgt60trxx_platform.h` | Required platform interface and diagnostics contract |
+| `src/bgt60utr_xensiv_test.c` / `.h` | UTR11 FreeRTOS test STM and its platform implementation |
+| `Makefile`, `xensiv-bgt60trxx.hzp` | Integration with the parent project's GNU and CrossWorks builds |
 
-It also supports the sensor's internal LFSR data-test mode and provides the corresponding software test-sequence generator.
+The LL itself uses standard C headers and the platform interface. The current
+wire encoding requires little-endian `uint32_t` storage. The client must
+provide the platform functions; there is no direct LL dependency on FreeRTOS
+or a specific SPI peripheral.
 
-### `xensiv_bgt60trxx.h`
+The supplied test additionally requires FreeRTOS tasks, semaphores and timing,
+the project SPI/GPIO HAL backends, `board.h`, `sysconf.h`, and the project's
+common types, logging, fatal-error, CMDLN and utility facilities. The build
+files are intended for the parent project, not a standalone firmware build.
 
-Public low-level driver interface.
+## Client guide: choosing the integration
 
-Contains the device descriptor, supported-device definitions, status codes, reset types and public driver API.
+- **Use the LL directly** for application-specific radar acquisition. The client
+  supplies a platform implementation, sensor configuration, buffers, acquisition
+  scheduling, sample processing and recovery policy.
+- **Use the supplied test STM** for board bring-up and SPI/FIFO integrity testing.
+  Call its initialization once at startup. It owns the sensor and runs
+  autonomously; its public interface does not deliver radar samples to clients.
 
-### `xensiv_bgt60trxx_regs.h`
+The test's platform functions are defined in `bgt60utr_xensiv_test.c` only when
+`BGT60UTR_SENSOR_MODE == BGT60UTR_XENSIV_TEST_MODE`. For a custom LL client,
+link `xensiv_bgt60trxx.c` with exactly one platform implementation. Do not link
+another implementation of those functions together with the enabled test.
+If compiling the test source with the test disabled, both mode-selection
+macros still need to be defined. Do not access the test-owned sensor from a
+second task while the test is running.
 
-BGT60TRxx register addresses, register fields and bit-mask definitions.
+## Client guide: using the low-level driver
 
-### `xensiv_bgt60trxx_platform.h`
+The caller owns the device descriptor, platform interface object, configuration
+array and receive buffers. Keep the interface and descriptor alive for the
+entire period of use. Calls are synchronous. Serialize whole operations to a
+sensor, including their SPI transactions and reset delays; serialize shared
+platform buffers too. The supplied port is task-context only. It is not an ISR
+API. See the public headers for the complete contracts.
 
-Platform-dependent interface required by the low-level driver.
+### Initialize, configure and start a known UTR11
 
-The surrounding project must provide:
+Initialize the board and your platform interface first. CSN must remain high
+through the hardware reset sequence. The following example is for the verified
+standard-MISO UTR11; `regs` is a sensor-specific generated register array and
+`block_samples` is the number of 12-bit samples to acquire per FIFO read.
+The client must allocate adequate buffers and configure the IRQ before enabling
+it, and ensure that no acquisition is in progress when restarting this sequence.
+All arguments must meet the API preconditions. For `lfsr_test = true`, select
+ADC1 only if comparing every sample with the LFSR sequence.
 
-- reset-pin control
-- SPI register transfer
-- SPI FIFO burst read
-- millisecond delay
-- 32-bit byte-order reversal
-- runtime assertion handling
+```c
+#include "xensiv_bgt60trxx.h"
 
-### `bgt60utr_xensiv_test.c`
+int32_t radar_start(xensiv_bgt60trxx_t *dev, void *iface,
+		    const uint32_t *regs, uint32_t reg_count,
+		    uint32_t block_samples, bool lfsr_test)
+{
+	int32_t ret;
 
-AZTech FreeRTOS state-machine test and platform adaptation for the BGT60UTR sensor.
+	/* Bootstrap the interface before the first LL hardware reset. */
+	*dev = (xensiv_bgt60trxx_t) { .iface = iface };
+	xensiv_bgt60trxx_hard_reset(dev);
+	ret = xensiv_bgt60trxx_init_utr11_from_reset(dev, iface, false);
+	if (ret != XENSIV_BGT60TRXX_STATUS_OK) {
+		return (ret);
+	}
+	ret = xensiv_bgt60trxx_config(dev, regs, reg_count);
+	if (ret != XENSIV_BGT60TRXX_STATUS_OK) {
+		return (ret);
+	}
+	ret = xensiv_bgt60trxx_set_fifo_limit(dev, block_samples);
+	if (ret != XENSIV_BGT60TRXX_STATUS_OK) {
+		return (ret);
+	}
+	ret = xensiv_bgt60trxx_enable_data_test_mode(dev, lfsr_test);
+	if (ret != XENSIV_BGT60TRXX_STATUS_OK) {
+		return (ret);
+	}
+	return (xensiv_bgt60trxx_start_frame(dev, true));
+}
+```
 
-The test is compiled when:
+`init_utr11_from_reset()` is for a sensor already known to be UTR11. It does
+not perform a reset. It first writes SFCTL reset defaults with the requested
+MISO mode, then verifies the device type, GSR0 and SFCTL. This is necessary on
+our SAM4S port because reset-default high-speed MISO was not read correctly.
+Do not use this API to discover an unknown device. The legacy `init()` reads
+SFCTL before changing the mode and requires a master that can read the current
+mode as well as the requested mode; it does not perform the same verification.
 
-`BGT60UTR_SENSOR_MODE == BGT60UTR_XENSIV_TEST_MODE`
+`config()` issues a SW reset before programming the register list. Each word
+contains the register address in bits 31:25 and the 24-bit data in bits 23:0;
+bit 24 is ignored by the configuration API. Use a nonempty, device-specific
+configuration (e.g. from the radar configurator). On UTR11, the list is checked
+before reset: addresses `0x02`, `0x03`, `0x58`, `0x5D`, `0x5E`, and
+`0x61..0x7F` are rejected; MAIN command/broadcast bits and SFCTL prefix mode
+must be zero, and FIFO_PD_MODE must not be 3. This is not a complete register
+map or configuration validator. When present, the SFCTL word has its threshold
+cleared and MISO mode set by the LL; set the desired threshold after config.
+UTR11 programming checks GSR0 and verifies selected MAIN/SFCTL fields and
+CHIP_ID, not every register. `start_frame(true)` checks command transport,
+not that the FSM actually started.
 
-During initialization it creates one SPI HAL device using the bus, chip select and timing selected in `board.h` and `sysconf.h`.
-Mode 0, 8-bit transfers, standard MISO and held chip select are driver requirements. The task configures the IRQ input,
-uses the board-configured reset output, and owns the FIFO interrupt semaphore. Initialization also registers the `bgts`
-command and creates the test task.
+### Read samples and stop acquisition
 
-The supplied radar configuration uses 128 samples per chirp, one chirp per frame, one RX antenna and one TX antenna.
+`get_fifo_size()` returns a capacity in **24-bit words**, while
+`set_fifo_limit()` and `get_fifo_data()` take a count of **12-bit samples**.
+On UTR11, 2048 FIFO words hold 4096 samples. A count must be positive, even and
+within both the sensor capacity and the platform transfer limit. A FIFO block
+need not be a radar frame: the client defines the block size and interprets the
+channel/chirp/frame ordering from the active radar configuration. Prefix
+headers are not supported by the sample API.
 
-The test state machine performs the following sequence:
+Set the FIFO threshold in samples (`FIFO_CREF = block_samples / 2 - 1`).
+Use the FIFO IRQ or other appropriate availability mechanism to ensure a whole
+block is ready before reading. Qualify IRQ threshold behavior for new silicon
+and configurations. IRQ is a FIFO-level indication, not a frame
+counter; it can be low while CSN is low. Use a finite wait timeout and avoid
+relying on a single rising edge when rearming the interrupt. Do not use raw
+FSTAT.FILL_STATUS as a stable live count while the ADC is filling the FIFO.
 
-1. hardware-reset the sensor
-2. initialize the known UTR11 with `xensiv_bgt60trxx_init_utr11_from_reset()` and verify its identity
-3. apply the generated register configuration
-4. configure the FIFO interrupt threshold for one complete frame
-5. configure the sensor interrupt input
-6. enable the internal LFSR data-test mode
-7. start frame generation
-8. wait for a high-level FIFO interrupt with a finite timeout
-9. read one frame from the FIFO
-10. compare every sample with the expected LFSR test sequence
-11. repeat the FIFO read and verification continuously
+```c
+/* After the client has established that block_samples are available. */
+ret = xensiv_bgt60trxx_get_fifo_data(dev, samples, block_samples);
+if (ret == XENSIV_BGT60TRXX_STATUS_OK) {
+	/* Process block_samples uint16_t elements, each containing 12 bits. */
+} else {
+	/* Discard the block and recover the sensor before continuing. */
+}
+```
 
-The interrupt handler disables the sensor interrupt and signals the test task. After the FIFO frame has been processed successfully, the interrupt is enabled again.
+The FIFO read uses an unbounded SPI burst (`NBURSTS = 0`) followed by a CHIP_ID
+read. The LL checks GSR0 from both transfers, the detected device type and (on
+UTR11) both MISO-mode indications. A successful return does not guarantee that
+all payload bits are correct: there is no payload checksum, and errors in the
+last command can be reported by a later transaction. Do not retry a failed
+read as if the FIFO pointer were unchanged.
 
-If sensor initialization, configuration, frame start, FIFO interrupt waiting, FIFO access or sample verification fails,
-the state machine disables the IRQ, drains the semaphore, waits `BGT60UTR_RESET_STM_TMO_MS`, increments the reset counter
-and restarts from the hardware-reset state.
+To stop acquisition, disable the client's FIFO interrupt/wait mechanism and
+call `xensiv_bgt60trxx_start_frame(dev, false)` (FSM reset). Check the return
+status. To start a fresh data stream, establish a known FIFO and sensor state;
+use the reset/configuration sequence above when needed. An FSM reset alone
+is not a FIFO reset. SW reset does not reapply a radar configuration.
 
-The platform implementation in this file maps the low-level driver interface to the project SPI and GPIO HALs. FIFO data is received as packed 12-bit samples and unpacked into 16-bit values before verification.
+### Status, diagnostics and recovery
 
-The `bgts` command reports:
+| LL status (prefix `XENSIV_BGT60TRXX_STATUS_`) | Meaning |
+| --- | --- |
+| `OK` | Operation completed according to its documented checks |
+| `COM_ERROR` | SPI transport or register/MISO verification failure |
+| `DEV_ERROR` | Unsupported or unexpected device type |
+| `TIMEOUT_ERROR` | Soft-reset completion conditions were not met within the polling limit |
+| `GSR0_ERROR` | Rejected sensor GSR0 error flags during an LL validation |
 
-- number of FIFO reads that passed the LL checks (counted before LFSR comparison)
-- number of sample verification errors
-- number of state-machine resets
+Invalid arguments and descriptor states are fatal platform assertions, not
+recoverable LL statuses. Treat non-OK operational returns as failures of the
+current operation; the sensor or FIFO may already have changed. Recover by
+resetting, reinitializing and restoring the configuration before normal use.
+The LL does not automatically recover or invalidate the descriptor after all
+failures. It does not repair a failed MCU SPI controller or bus lock.
 
-### `bgt60utr_xensiv_test.h`
+SW, FIFO and FSM resets have different effects. UTR11 SW reset also restores
+and verifies the requested MISO mode; reset polling checks selected expected
+register states, not execution of the reset command if those states were already
+present. The default `XENSIV_BGT60TRXX_RESET_WAIT_TIMEOUT` is 10 polling attempts,
+not milliseconds. An override must be a preprocessor integer expression in the
+range `0..UINT32_MAX`. Keep it positive for normal operation; zero issues the
+reset but skips polling and MISO restoration and returns `TIMEOUT_ERROR` unless
+an earlier transport error occurs. The LL requests 1 ms delays after
+the reset command and between unsuccessful attempts, and 10 ms after successful
+verification. Each attempt may include multiple SPI transfers.
 
-Exports `init_bgt60utr_xensiv_test()`.
+Raw `get_reg()` and `set_reg()` access addresses `0x00..0x7E` and return
+transport status only. Their `_ex()` variants optionally return the first
+received GSR0 byte, including reserved bits. Raw access does not validate
+register availability or access permissions; address and data choices remain
+the client's responsibility. Raw writes can invalidate descriptor assumptions.
+`get_fifo_status()` returns FSTAT with its fill-count bits cleared. Use raw
+access to the device-specific FSTAT address for fill-count diagnostics when the
+FSM is held. GSR0 error flags can describe a preceding command; FSTAT provides
+persistent error flags. See the public header for operation-specific checks.
 
-## Platform integration
+### Implement the platform interface
 
-The low-level driver is MCU-independent and accesses all platform-specific functionality through `xensiv_bgt60trxx_platform.h`.
+See `xensiv_bgt60trxx_platform.h` for the exact signatures. The port must supply:
 
-For the supplied BGT60UTR test, these platform functions are implemented directly in `bgt60utr_xensiv_test.c` using the project SPI HAL, GPIO HAL, FreeRTOS timing and critical-error facilities.
+| Function (prefix `xensiv_bgt60trxx_platform_`) | Contract |
+| --- | --- |
+| `rst_set` | Drive RST high/low; board keeps CSN high during reset |
+| `spi_transfer` | Synchronous full-duplex transfer, bytes in wire order, CSN held throughout; support NULL TX or RX (not both) |
+| `spi_fifo_read` | Four-byte burst header followed by packed sample payload under one CSN assertion; return GSR0 low nibble and unpack samples |
+| `delay` | At least the requested nonzero duration in ms, including tick phase |
+| `word_reverse` | Unconditional 32-bit byte swap |
+| `assert` | On false, a fatal error handler that does not return, including release builds |
+| `diag` | Report the first LL validation failure or reset polling timeout; a no-op is permitted |
 
-Short SPI transfers (up to four bytes) use `SPI_HAL_POLL`. Longer transfers and FIFO reads use `SPI_HAL_DMA`.
-FIFO reads pass the command and payload as two segments of one transfer, with CS held across both segments.
-The HAL device is initialized once at startup; the SAM4S backend allocates its private descriptor at that point.
-No HAL allocations are made during acquisition or recovery. The target provides the SPI/GPIO HAL implementations,
-shared-bus arbitration where required, pinmux, idle-high CS, and an output reset pin.
+SPI functions return LL `OK` or `COM_ERROR`. Complete or stop hardware access
+to caller buffers before returning, including on failure. The diagnostic hook
+must not access the sensor or change the operation's status. Capture any native
+SPI error code at the transport boundary if it is useful to the application.
 
-Example board configuration (`board.h`, SAM4S board):
+For the verified UTR11 port use SPI mode 0, 8-bit transfers, MSB first and a
+clock below 25 MHz for standard MISO. Ensure actual SPI setup/hold timing, CSN
+lead time (at least 9 ns), tail time, voltage levels and reset timing satisfy
+the board and sensor requirements. During HW reset keep CSN high for at least
+100 ns before, during and for at least 100 ns after the active-low RST pulse;
+the pulse itself must be at least 100 ns. The LL requests 1 ms at each step,
+and the test uses 2 ms. High-speed MISO changes the slave data-launch edge;
+a lower clock alone does not guarantee a compatible master read mode.
+
+FIFO transfers use two samples per three payload bytes: the first sample is
+bits 23:12 of the 24-bit word, the second bits 11:0. Transmit dummy `0xFF`
+bytes during the payload and store each result in a separate `uint16_t`.
+For UTR11 the burst command targets FIFO address `0x64`; preserve the received
+GSR0 bits 3:0 in the numeric `*fifo_cmd`. The current little-endian port receives
+all four header bytes in place. Bounded bursts are intentionally not used
+because they failed in hardware tests on our UTR11 silicon.
+
+## Client guide: using the FreeRTOS LFSR test
+
+### Board and system configuration
+
+Example `board.h` definitions for the verified SAM4S board (controller IDs are
+GPIO controller indices; pin IDs are bit masks):
 
 ```c
 #define BGT60UTR_SPI_BUS_ID 0
@@ -132,7 +279,13 @@ Example board configuration (`board.h`, SAM4S board):
 #define BGT60UTR_IRQ_PIN_ID (1U << 23)
 ```
 
-Example system configuration (`sysconf.h`):
+The board provides SPI pinmux, idle-high CSN and a configured RST output. The
+STM configures the IRQ input with pull-down, Schmitt trigger, no input filter
+and high-level interrupt. Enable the SPI/GPIO HAL backends and provide shared
+SPI bus arbitration where needed. The PIO interrupt priority must permit
+FreeRTOS FromISR API calls.
+
+Example `sysconf.h` definitions:
 
 ```c
 #define BGT60UTR_TEST_MODE_OFF 0
@@ -148,102 +301,116 @@ Example system configuration (`sysconf.h`):
 #define BGT60UTR_FIFO_INTR_TMO_MS 100U
 ```
 
-These are application definitions, not built-in defaults. With XENSIV Test mode selected, the two timeouts must be
-positive, the requested SCK must be positive and below 25 MHz for standard MISO, and the requested CS-to-clock delay
-must be at least 9 ns. GPIO pin IDs are bit masks, not pin numbers. The 100 ms IRQ timeout is suitable for the
-supplied approximately 5 ms frame configuration; adjust it if the radar configuration changes.
+These are application settings, not module defaults. Stack size is in
+`StackType_t` units; verify the actual high-water mark for your build and
+recovery paths. The task priority and bus sharing must allow timely servicing
+of the FIFO. The two timeouts must be positive, the requested SCK positive and
+below 25 MHz, and the requested CS-to-clock delay at least 9 ns. The target's
+`ms_to_os_ticks()` must satisfy the minimum-delay contract. The example IRQ
+wait timeout is suitable for the supplied configuration, not every chirp setup.
 
-## LL driver contracts
+### Start the test
 
-The descriptor and platform interface are caller-owned. Serialize complete API calls to the same sensor, including multi-transaction
-operations and reset delays. The supplied port has a shared SPI buffer and is task-context only. A fatal platform assertion indicates
-an invalid API argument or descriptor state; the assertion handler must not return on failure. The sensor FIFO capacity is in
-24-bit words; transfer lengths and thresholds are in 12-bit samples (two per word). The supplied port has a 192-byte FIFO payload
-buffer for the current 128-sample configuration; a valid LL length is not necessarily supported by the platform buffer.
+After board, HAL and system-service initialization, call once at startup:
 
-### Reset and initialization
+```c
+#include "bgt60utr_xensiv_test.h"
 
-For a known UTR11 after HW/SW reset, use `xensiv_bgt60trxx_init_utr11_from_reset()` after the required reset delay. This API writes
-SFCTL reset defaults with the requested MISO mode before reading CHIP_ID and SFCTL. The GSR0 received with CHIP_ID is checked for
-error flags in addition to the MISO mode. SW reset recovery does not reject these flags here; its FSTAT postcheck is unchanged.
-The legacy `xensiv_bgt60trxx_init()` reads SFCTL
-before changing the MISO mode and requires a master that can receive the current mode. The new entry point must not be used on an
-unidentified sensor. On the previously hardware-tested SAM4S SPI mode-0 port, reset-default HS MISO caused a one-bit receive shift at 16 MHz; the direct
-SFCTL write with HS=0 restored correct readback. HS operation is not verified on this board.
+/* In application startup, with XENSIV Test mode selected. */
+init_bgt60utr_xensiv_test();
+```
 
-UTR11 SW reset restores the selected MISO mode, then checks selected MAIN, CHIP_ID, STAT0 and FSTAT fields; FIFO and FSM resets check
-the relevant subset. The reset polling limit counts attempts, not milliseconds. These checks verify expected state, not execution
-of a reset when that state was already present. TR13C and UTR13D retain legacy MAIN reset-bit polling. A reset does not reapply the
-previous configuration. HW reset and failed operations may leave the descriptor non-NULL but the hardware state unsuitable for
-acquisition. Recover and reinitialize as appropriate. The FreeRTOS delay conversion must satisfy the minimum-delay contract.
+The function creates a system-lifetime SPI HAL device, binary semaphore and
+acquisition task, and registers `bgts`. It returns without waiting for sensor
+initialization or the first frame. Startup allocation failures are fatal.
 
-### Configuration and FIFO readout
+The generated configuration in `bgt60utr_xensiv_test.c` uses 128 samples per
+chirp, one chirp per frame, one RX (ADC1), one TX, and a frame repetition time
+of approximately 5.00949 ms. One FIFO read transfers 192 payload bytes into a
+128-element sample array. The platform uses polling for four-byte register
+transfers and DMA for the burst (header plus payload under one CSN assertion).
+There are no new allocations during acquisition or sensor recovery.
 
-`config()` validates nonempty input and register addresses before SW reset. For UTR11 it also rejects MAIN command/broadcast bits
-and FIFO prefix mode, checks GSR0 during programming and verifies selected MAIN/SFCTL R/W fields and CHIP_ID afterward. It does not
-read back all programmed registers. Reserved bits are excluded from the UTR11 comparison. The other device types retain the legacy
-write sequence. Raw register access does not validate device-specific register availability or check GSR0 error flags; the `_ex()`
-variants expose the first received status byte for diagnostics. In particular, a successful transport is not proof of a successful
-register write. The caller must ensure raw writes do not invalidate MISO mode, configuration or FIFO sample format.
+For LFSR testing, use ADC1 only. The LFSR is seeded by FSM reset and must be
+enabled with an empty FIFO. The test establishes this state via HW reset and
+`config()` (SW reset includes FIFO and FSM resets), then enables LFSR and
+starts frames. The first expected value is `0x0001`; advance the software
+reference once per matching sample, continuously across FIFO blocks. The
+4095-state sequence is periodic and cannot detect every possible data loss.
+It verifies the digital data path, not RF or analog measurement performance.
 
-The FIFO sample API requires disabled prefix mode, an available even number of samples and sufficient platform buffer capacity.
-It uses unbounded bursts (NBURSTS=0). On UTR11, hardware testing of bounded mode at 16 MHz found 27 words successful, 28 words with
-correct samples but BURST_ERR, and 29/64 words with only the first 28 words correct. The precise internal mechanism is unconfirmed;
-bounded FIFO access was rejected rather than imposing an undocumented limit or fragmenting transfers.
+When changing the configuration, regenerate the register array and metadata
+together. Compile-time checks require the generated register count to match
+`register_list[]`, exactly one RX, positive chirp/sample counts, and an even
+frame sample count no greater than 4096. They do not verify ADC selection or
+sample counts encoded in the registers. The SPI buffer is sized from the frame
+sample count with a minimum of four bytes for register transfers. Adapt the IRQ
+timeout and scheduling to the new configuration; qualify it on hardware.
 
-GSR0 is checked both during the burst and during the subsequent CHIP_ID read. Error flags from the burst may appear only in the
-following SPI transaction; persistent error flags are available through FSTAT. A final CHIP_ID check verifies the sensor type,
-not the identity of a particular unit or the integrity of every sample. For UTR11, both GSR0 MISO mode bits must also match the
-initialized MISO mode; a mismatch returns COM_ERROR. An error in the final command may only appear on a later
-transaction. Neither check replaces a payload checksum. On error discard the returned samples and recover: the FIFO may have
-already been consumed. `get_fifo_status()` masks FILL_STATUS; use device-specific raw FSTAT access for fill-count diagnostics.
+The ISR disables the sensor IRQ and gives a binary semaphore. The task reads
+one block, checks every sample, and rearms the high-level IRQ. On a communication
+error, interrupt timeout or sample mismatch, the STM disables IRQ, drains the
+semaphore, waits the configured recovery delay and restarts at HW reset.
+It reuses its startup resources and retries indefinitely if the fault persists.
 
-The LFSR comparison begins with `XENSIV_BGT60TRXX_INITIAL_TEST_WORD` (0x0001) as the first expected sample and advances once per
-matching sample. Enabling LFSR alone does not clear FIFO or verify the hardware seed. The test establishes the starting state by
-resetting/configuring the sensor before enabling LFSR and starting frame generation.
+### Diagnostics (`bgts`)
 
-### Verification scope
+Example output during normal operation:
 
-The LL changes have been exercised with host mocks and the UTR11 standard-MISO LFSR test on SAM4S. This is not hardware validation
-of TR13C/UTR13D, high-speed MISO, reset during active measurement, all possible register configurations or the complete platform
-and STM error paths. The current LL byte order assumes little-endian storage. Platform-specific buffer and timing contracts remain
-part of the integration requirements.
+```text
+BGT60UTR cnt: fifo_read=1100 smpl_err=0
+BGT60UTR cnt: stm_rst=0 wait_int_tmo=0
+BGT60UTR STM err: init=0 cfg=0 fifo_limit=0
+BGT60UTR STM err: test_mode=0 start=0 fifo=0
+BGT60UTR SPI err: spi=0 spi_ret=0
+BGT60UTR LL err: chip_id=0 miso_mode=0 readback=0
+BGT60UTR LL err: soft_rst_tmo=0
+BGT60UTR GSR0 err: total=0 clk=0 burst=0 fou=0 last=0x00
+```
 
-## Usage
+| Field | Meaning |
+| --- | --- |
+| `fifo_read` | FIFO blocks passing LL checks, before LFSR comparison |
+| `smpl_err` | Blocks with an LFSR mismatch; checking stops at the first mismatch |
+| `stm_rst` | Recovery cycles counted after the delay, before the next HW reset |
+| `wait_int_tmo` | FIFO interrupt wait timeouts |
+| `init`, `cfg`, `fifo_limit` | Failed LL init, config and FIFO threshold operations |
+| `test_mode`, `start`, `fifo` | Failed LL test-mode, frame-start and FIFO-read operations |
+| `spi`, `spi_ret` | Failed HAL transfers and last nonzero native SPI HAL return code |
+| `chip_id`, `miso_mode`, `readback` | Unexpected sensor type, MISO mode or register verification failure |
+| `soft_rst_tmo` | Exhausted polling for SW, FSM or FIFO reset |
+| `total`, `clk`, `burst`, `fou`, `last` | Rejected GSR0 responses, clock/burst/FIFO error flags, last rejected GSR0 byte |
 
-For the XENSIV data-path test, enable `BGT60UTR_XENSIV_TEST_MODE` through the project configuration and call:
+If `smpl_err` is nonzero, `bgts` also prints the last mismatch's zero-based frame
+and sample indices, expected (`exp`) and received (`got`) values. The frame
+index starts again at zero after each acquisition restart. Counters accumulate
+from MCU startup, survive sensor recovery and wrap naturally. More than one
+GSR0 flag can be set in a response, so flag counters need not sum to `total`.
+STM, SPI and LL counters can describe the same failure; do not add them to
+calculate a total error count. LL diagnostics do not count raw access errors
+or status flags deliberately ignored by the reset path.
 
-`init_bgt60utr_xensiv_test()`
+The command takes a short synchronized snapshot and logs it outside the critical
+section at raised terminal task priority, restoring priority afterward. A
+snapshot can show an operation or recovery in progress. A normal successful
+acquisition has no additional diagnostic calls or sensor transactions.
 
-during application startup.
+## References
 
-The test then runs continuously in its own FreeRTOS task.
-
-Use the `bgts` command to display the current FIFO and state-machine test statistics.
+- Infineon BGT60UTR11AIP datasheet V1.4, 2026-11-11: sections 4.5 (version ID),
+  4.9 (SFCTL), 4.48/4.49 (FSTAT/GSR0), 5.2/5.3 (FIFO/SPI), 5.4/5.5 (resets),
+  10.2 (LFSR) and 10.4 (IRQ).
+- Public API documentation in `xensiv_bgt60trxx.h`,
+  `xensiv_bgt60trxx_platform.h` and `bgt60utr_xensiv_test.h`.
 
 ## License
 
-The four low-level driver files derived from the original Infineon driver (`xensiv_bgt60trxx.c`, `xensiv_bgt60trxx.h`,
-`xensiv_bgt60trxx_regs.h` and `xensiv_bgt60trxx_platform.h`) retain the Apache License 2.0 and carry the SPDX identifier:
+The four LL driver files derived from the original Infineon driver
+(`xensiv_bgt60trxx.c`, `xensiv_bgt60trxx.h`, `xensiv_bgt60trxx_regs.h` and
+`xensiv_bgt60trxx_platform.h`) retain the Apache License 2.0 and the SPDX
+identifier `Apache-2.0`. See `LICENSE` for the complete license text.
+The original copyright and attribution notices are retained.
 
-```text
-SPDX-License-Identifier: Apache-2.0
-```
-
-See `LICENSE` for the complete license text.
-
-The original copyright and attribution notices are retained. See the original repository linked above for upstream provenance.
-
-## Copyright
-
-AZTech low-level driver modifications:
-
-Copyright (c) 2026 AZTech
-
-Original Infineon driver:
-
-Copyright 2022 Infineon Technologies AG
-
-AZTech test and platform adaptation:
-
-Copyright (c) 2025 AZTech
+AZTech low-level driver modifications: Copyright (c) 2026 AZTech.
+Original Infineon driver: Copyright 2022 Infineon Technologies AG.
+AZTech test and platform adaptation: Copyright (c) 2025 AZTech.

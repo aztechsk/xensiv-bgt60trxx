@@ -19,9 +19,9 @@
  * @file xensiv_bgt60trxx_platform.h
  * @brief Platform interface for the XENSIV BGT60TRxx driver.
  *
- * The platform implements SPI, reset pin control, delays, byte order reversal
- * and runtime assertions. SPI transfers are synchronous. The caller owns the
- * platform interface object and transfer buffers; they must remain valid for
+ * The platform implements SPI, reset pin control, delays, byte order reversal,
+ * runtime assertions and error diagnostics. SPI transfers are synchronous.
+ * The caller owns the platform interface object and transfer buffers; they must remain valid for
  * the duration of each call. Access to shared platform resources must be
  * serialized. The current FreeRTOS port uses a shared SPI buffer and is
  * intended for task context, not interrupt context. Serialize all calls
@@ -39,6 +39,9 @@
 /**
  * @brief Set the sensor RST pin level.
  *
+ * The caller/platform must keep CSN high throughout the reset sequence
+ * and its required setup and hold intervals.
+ *
  * @param[in] iface Platform interface.
  * @param[in] val Pin level (true = high, false = low).
  */
@@ -51,9 +54,10 @@ void xensiv_bgt60trxx_platform_rst_set(const void *iface, bool val);
  * NULL, but not both. A NULL transmit buffer selects dummy bytes (0xff
  * in the supplied port); a NULL receive buffer discards incoming data.
  * Each non-NULL buffer must hold at least len bytes, in SPI wire order.
- * The current port uses an in-place LL SPI transfer with an internal
- * buffer. The platform must complete or stop the transfer before return;
- * receive data is valid only on success.
+ * The current port copies LL transmit bytes into an internal buffer,
+ * transfers that buffer in place through the SPI HAL, and copies received
+ * bytes out on success. The platform must complete or stop the transfer
+ * before return; receive data is valid only on success.
  *
  * @param[in] iface Platform interface.
  * @param[in] tx_data Transmit buffer, or NULL.
@@ -120,5 +124,30 @@ uint32_t xensiv_bgt60trxx_platform_word_reverse(uint32_t x);
  * @param[in] expr Assertion expression (true on success).
  */
 void xensiv_bgt60trxx_platform_assert(bool expr);
+
+/** @brief LL error classification, independent of SPI transport errors. */
+typedef enum {
+	XENSIV_BGT60TRXX_DIAG_GSR0,
+	XENSIV_BGT60TRXX_DIAG_CHIP_ID,
+	XENSIV_BGT60TRXX_DIAG_MISO_MODE,
+	XENSIV_BGT60TRXX_DIAG_READBACK,
+	XENSIV_BGT60TRXX_DIAG_SOFT_RESET_TIMEOUT
+} xensiv_bgt60trxx_diag_t;
+
+/**
+ * @brief Report a rejected LL operation at its error-detection site.
+ *
+ * Called only on LL validation failures or soft-reset polling timeout, not
+ * on SPI transport failure or intermediate reset-poll mismatches. Report
+ * only the first detected reason for each failed operation. Do not perform
+ * SPI transactions, change sensor state or alter the LL return code here.
+ * Ports not requiring diagnostics may supply a no-op implementation.
+ *
+ * @param[in] iface Platform interface, including during initialization.
+ * @param[in] event LL error classification.
+ * @param[in] gsr0 Received status byte for DIAG_GSR0 (burst bits 3:0 are
+ * guaranteed by the FIFO-read contract); zero for other events.
+ */
+void xensiv_bgt60trxx_platform_diag(const void *iface, xensiv_bgt60trxx_diag_t event, uint8_t gsr0);
 
 #endif

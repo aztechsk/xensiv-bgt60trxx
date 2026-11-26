@@ -124,12 +124,15 @@ static int32_t restore_utr11_reset_miso(const xensiv_bgt60trxx_t *dev, bool chec
 		return (ret);
 	}
 	if (detect_device_type(chipid) != XENSIV_DEVICE_BGT60UTR11) {
+		xensiv_bgt60trxx_platform_diag(dev->iface, XENSIV_BGT60TRXX_DIAG_CHIP_ID, 0U);
 		return (XENSIV_BGT60TRXX_STATUS_DEV_ERROR);
 	}
 	if (((gsr0 & XENSIV_BGT60TRXX_REG_GSR0_MISO_HS_READ_MSK) != 0U) != dev->high_speed) {
+		xensiv_bgt60trxx_platform_diag(dev->iface, XENSIV_BGT60TRXX_DIAG_MISO_MODE, 0U);
 		return (XENSIV_BGT60TRXX_STATUS_COM_ERROR);
 	}
 	if (check_gsr0_errors && (gsr0 & XENSIV_BGT60TRXX_SPI_GSR0_ERR_MSK) != 0U) {
+		xensiv_bgt60trxx_platform_diag(dev->iface, XENSIV_BGT60TRXX_DIAG_GSR0, gsr0);
 		return (XENSIV_BGT60TRXX_STATUS_GSR0_ERROR);
 	}
 	ret = xensiv_bgt60trxx_get_reg(dev, XENSIV_BGT60TRXX_REG_SFCTL, &tmp);
@@ -137,6 +140,7 @@ static int32_t restore_utr11_reset_miso(const xensiv_bgt60trxx_t *dev, bool chec
 		return (ret);
 	}
 	if ((tmp & XENSIV_BGT60TRXX_SFCTL_RW_MSK_UTR11) != (sfctl & XENSIV_BGT60TRXX_SFCTL_RW_MSK_UTR11)) {
+		xensiv_bgt60trxx_platform_diag(dev->iface, XENSIV_BGT60TRXX_DIAG_READBACK, 0U);
 		return (XENSIV_BGT60TRXX_STATUS_COM_ERROR);
 	}
 	return (XENSIV_BGT60TRXX_STATUS_OK);
@@ -174,6 +178,7 @@ int32_t xensiv_bgt60trxx_init(xensiv_bgt60trxx_t *dev, void *iface, bool high_sp
 		if (device_type != XENSIV_DEVICE_UNKNOWN) {
 			dev->type = &bgt60trxx_types[device_type];
 		} else {
+			xensiv_bgt60trxx_platform_diag(dev->iface, XENSIV_BGT60TRXX_DIAG_CHIP_ID, 0U);
 			ret = XENSIV_BGT60TRXX_STATUS_DEV_ERROR;
 		}
 	}
@@ -205,9 +210,11 @@ int32_t xensiv_bgt60trxx_init_utr11_from_reset(xensiv_bgt60trxx_t *dev, void *if
 static int32_t check_config_gsr0(const xensiv_bgt60trxx_t *dev, uint8_t gsr0)
 {
 	if ((gsr0 & XENSIV_BGT60TRXX_SPI_GSR0_ERR_MSK) != 0U) {
+		xensiv_bgt60trxx_platform_diag(dev->iface, XENSIV_BGT60TRXX_DIAG_GSR0, gsr0);
 		return (XENSIV_BGT60TRXX_STATUS_GSR0_ERROR);
 	}
 	if (((gsr0 & XENSIV_BGT60TRXX_REG_GSR0_MISO_HS_READ_MSK) != 0U) != dev->high_speed) {
+		xensiv_bgt60trxx_platform_diag(dev->iface, XENSIV_BGT60TRXX_DIAG_MISO_MODE, 0U);
 		return (XENSIV_BGT60TRXX_STATUS_COM_ERROR);
 	}
 	return (XENSIV_BGT60TRXX_STATUS_OK);
@@ -247,10 +254,12 @@ static int32_t check_utr11_config(const xensiv_bgt60trxx_t *dev, uint32_t main, 
 		return (ret);
 	}
 	if (detect_device_type(chipid) != XENSIV_DEVICE_BGT60UTR11) {
+		xensiv_bgt60trxx_platform_diag(dev->iface, XENSIV_BGT60TRXX_DIAG_CHIP_ID, 0U);
 		return (XENSIV_BGT60TRXX_STATUS_DEV_ERROR);
 	}
 	if (((main_read ^ main) & XENSIV_BGT60TRXX_MAIN_RW_MSK_UTR11) != 0U ||
 	    ((sfctl_read ^ sfctl) & XENSIV_BGT60TRXX_SFCTL_RW_MSK_UTR11) != 0U) {
+		xensiv_bgt60trxx_platform_diag(dev->iface, XENSIV_BGT60TRXX_DIAG_READBACK, 0U);
 		return (XENSIV_BGT60TRXX_STATUS_COM_ERROR);
 	}
 	return (XENSIV_BGT60TRXX_STATUS_OK);
@@ -454,6 +463,7 @@ static int32_t update_sfctl(const xensiv_bgt60trxx_t *dev, uint32_t mask, uint32
 		return (ret);
 	}
 	if ((tmp & mask) != (value & mask)) {
+		xensiv_bgt60trxx_platform_diag(dev->iface, XENSIV_BGT60TRXX_DIAG_READBACK, 0U);
 		return (XENSIV_BGT60TRXX_STATUS_COM_ERROR);
 	}
 	return (XENSIV_BGT60TRXX_STATUS_OK);
@@ -499,6 +509,7 @@ int32_t xensiv_bgt60trxx_get_fifo_data(const xensiv_bgt60trxx_t *dev, uint16_t *
 	}
 	/* The platform FIFO read returns GSR0 in the low bits of reg_addr. */
 	if ((reg_addr & XENSIV_BGT60TRXX_SPI_GSR0_ERR_MSK) != 0U) {
+		xensiv_bgt60trxx_platform_diag(dev->iface, XENSIV_BGT60TRXX_DIAG_GSR0, (uint8_t) reg_addr);
 		return (XENSIV_BGT60TRXX_STATUS_GSR0_ERROR);
 	}
 
@@ -510,14 +521,17 @@ int32_t xensiv_bgt60trxx_get_fifo_data(const xensiv_bgt60trxx_t *dev, uint16_t *
 		return (ret);
 	}
 	if ((gsr0 & XENSIV_BGT60TRXX_SPI_GSR0_ERR_MSK) != 0U) {
+		xensiv_bgt60trxx_platform_diag(dev->iface, XENSIV_BGT60TRXX_DIAG_GSR0, gsr0);
 		return (XENSIV_BGT60TRXX_STATUS_GSR0_ERROR);
 	}
 	if (detect_device_type(chip_id) != dev->type->device) {
+		xensiv_bgt60trxx_platform_diag(dev->iface, XENSIV_BGT60TRXX_DIAG_CHIP_ID, 0U);
 		return (XENSIV_BGT60TRXX_STATUS_DEV_ERROR);
 	}
 	if (dev->type->device == XENSIV_DEVICE_BGT60UTR11) {
 		if ((((reg_addr & XENSIV_BGT60TRXX_REG_GSR0_MISO_HS_READ_MSK) != 0U) != dev->high_speed) ||
 		    (((gsr0 & XENSIV_BGT60TRXX_REG_GSR0_MISO_HS_READ_MSK) != 0U) != dev->high_speed)) {
+			xensiv_bgt60trxx_platform_diag(dev->iface, XENSIV_BGT60TRXX_DIAG_MISO_MODE, 0U);
 			return (XENSIV_BGT60TRXX_STATUS_COM_ERROR);
 		}
 	}
@@ -579,9 +593,11 @@ static int32_t check_utr11_reset_state(const xensiv_bgt60trxx_t *dev, xensiv_bgt
 		return (ret);
 	}
 	if (detect_device_type(tmp) != XENSIV_DEVICE_BGT60UTR11) {
+		xensiv_bgt60trxx_platform_diag(dev->iface, XENSIV_BGT60TRXX_DIAG_CHIP_ID, 0U);
 		return (XENSIV_BGT60TRXX_STATUS_DEV_ERROR);
 	}
 	if (((gsr0 & XENSIV_BGT60TRXX_REG_GSR0_MISO_HS_READ_MSK) != 0U) != dev->high_speed) {
+		xensiv_bgt60trxx_platform_diag(dev->iface, XENSIV_BGT60TRXX_DIAG_MISO_MODE, 0U);
 		return (XENSIV_BGT60TRXX_STATUS_COM_ERROR);
 	}
 	if (reset_type == XENSIV_BGT60TRXX_RESET_SW) {
@@ -673,6 +689,7 @@ int32_t xensiv_bgt60trxx_soft_reset(const xensiv_bgt60trxx_t *dev, xensiv_bgt60t
 			xensiv_bgt60trxx_platform_delay(XENSIV_BGT60TRXX_RESET_POLL_DELAY_MS);
 		}
 	}
+	xensiv_bgt60trxx_platform_diag(dev->iface, XENSIV_BGT60TRXX_DIAG_SOFT_RESET_TIMEOUT, 0U);
 	return (XENSIV_BGT60TRXX_STATUS_TIMEOUT_ERROR);
 }
 

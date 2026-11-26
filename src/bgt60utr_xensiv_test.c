@@ -1,7 +1,7 @@
 /*
  * bgt60utr_xensiv_test.c
  *
- * Autors: Jan Rusnak.
+ * Author: Jan Rusnak.
  * (c) 2025 AZTech.
  */
 
@@ -102,13 +102,30 @@ static const uint32_t register_list[] = {
     0xc1000827UL,
 };
 
-#define NUM_SAMPLES_PER_FRAME (XENSIV_BGT60TRXX_CONF_NUM_RX_ANTENNAS *\
-                               XENSIV_BGT60TRXX_CONF_NUM_CHIRPS_PER_FRAME *\
-                               XENSIV_BGT60TRXX_CONF_NUM_SAMPLES_PER_CHIRP)
+_Static_assert(sizeof(register_list) / sizeof(register_list[0]) ==
+	XENSIV_BGT60TRXX_CONF_NUM_REGS, "BGT60UTR register count mismatch");
+
+#define NUM_SAMPLES_PER_FRAME (XENSIV_BGT60TRXX_CONF_NUM_RX_ANTENNAS * \
+	XENSIV_BGT60TRXX_CONF_NUM_CHIRPS_PER_FRAME * XENSIV_BGT60TRXX_CONF_NUM_SAMPLES_PER_CHIRP)
+
+/* LFSR replaces ADC1 data only. The generated registers must select ADC1. */
+#if XENSIV_BGT60TRXX_CONF_NUM_RX_ANTENNAS != 1
+#error "BGT60UTR LFSR test requires one RX antenna (ADC1)"
+#elif XENSIV_BGT60TRXX_CONF_NUM_CHIRPS_PER_FRAME <= 0 || XENSIV_BGT60TRXX_CONF_NUM_SAMPLES_PER_CHIRP <= 0
+#error "BGT60UTR chirps per frame and samples per chirp must be positive"
+#elif XENSIV_BGT60TRXX_CONF_NUM_CHIRPS_PER_FRAME > \
+	(2048U * XENSIV_BGT60TRXX_NUM_SAMPLES_FIFO_WORD) / XENSIV_BGT60TRXX_CONF_NUM_SAMPLES_PER_CHIRP
+#error "BGT60UTR samples per frame exceed UTR11 FIFO capacity"
+#elif NUM_SAMPLES_PER_FRAME % XENSIV_BGT60TRXX_NUM_SAMPLES_FIFO_WORD != 0
+#error "BGT60UTR samples per frame must be even"
+#endif
+
 #define SPI_SHORT_TRANS_MAX_BYTES 4
 #define SPI_HAL_SHORT_TRANS SPI_HAL_POLL
 #define SPI_HAL_LONG_TRANS SPI_HAL_DMA
-#define SPI_BUF_SIZE (((NUM_SAMPLES_PER_FRAME + 1) / 2) * 3)
+#define SPI_FIFO_BUF_SIZE ((NUM_SAMPLES_PER_FRAME / XENSIV_BGT60TRXX_NUM_SAMPLES_FIFO_WORD) * \
+	XENSIV_BGT60TRXX_FIFO_WORD_SIZE_BYTES)
+#define SPI_BUF_SIZE (SPI_FIFO_BUF_SIZE < 4U ? 4U : SPI_FIFO_BUF_SIZE)
 
 struct bgt60utr_iface {
 	struct spi_hal_dev spi;
@@ -126,26 +143,48 @@ struct bgt60utr_dev {
 static struct bgt60utr_dev bgt60utr_dev;
 static uint8_t spi_buf[SPI_BUF_SIZE];
 static uint16_t samples[NUM_SAMPLES_PER_FRAME];
-static TaskHandle_t tsk_hndl;
-static p_stf_t stmf;
 static SemaphoreHandle_t isr_sig;
 static uint32_t frame_idx;
 static uint16_t test_word;
 
 static const struct txt_item bgt60utr_err[] = {
 	{XENSIV_BGT60TRXX_STATUS_OK, "STATUS_OK"},
-        {XENSIV_BGT60TRXX_STATUS_COM_ERROR, "COM_ERROR"},
-        {XENSIV_BGT60TRXX_STATUS_DEV_ERROR, "DEV_ERROR"},
-        {XENSIV_BGT60TRXX_STATUS_TIMEOUT_ERROR, "TIMEOUT_ERROR"},
-        {XENSIV_BGT60TRXX_STATUS_GSR0_ERROR, "GSR0_ERROR"},
+	{XENSIV_BGT60TRXX_STATUS_COM_ERROR, "COM_ERROR"},
+	{XENSIV_BGT60TRXX_STATUS_DEV_ERROR, "DEV_ERROR"},
+	{XENSIV_BGT60TRXX_STATUS_TIMEOUT_ERROR, "TIMEOUT_ERROR"},
+	{XENSIV_BGT60TRXX_STATUS_GSR0_ERROR, "GSR0_ERROR"},
 	{0, NULL}
 };
 
-static struct {
+struct bgt60utr_test_stats {
 	unsigned int stm_rst_cnt;
 	unsigned int fifo_read_cnt;
 	unsigned int smpl_err_cnt;
-} stats;
+	unsigned int init_err_cnt;
+	unsigned int cfg_err_cnt;
+	unsigned int fifo_limit_err_cnt;
+	unsigned int test_mode_err_cnt;
+	unsigned int start_err_cnt;
+	unsigned int fifo_err_cnt;
+	unsigned int wait_int_tmo_cnt;
+	unsigned int spi_err_cnt;
+	int spi_ret;
+	unsigned int smpl_err_frame;
+	unsigned int smpl_err_sample;
+	uint16_t smpl_err_expected;
+	uint16_t smpl_err_received;
+	unsigned int gsr0_err_cnt;
+	unsigned int clk_err_cnt;
+	unsigned int burst_err_cnt;
+	unsigned int fou_err_cnt;
+	unsigned int chip_id_err_cnt;
+	unsigned int miso_mode_err_cnt;
+	unsigned int readback_err_cnt;
+	unsigned int soft_rst_tmo_cnt;
+	uint8_t last_gsr0;
+};
+
+static struct bgt60utr_test_stats stats;
 
 static gfp_t state_hw_reset(void);
 static gfp_t state_init(void);
@@ -183,10 +222,10 @@ void init_bgt60utr_xensiv_test(void)
 		crit_err_exit(MALLOC_ERROR);
 	}
 	add_command_noargs("bgts", cmd_bgts);
-        if (pdPASS != xTaskCreate(tsk, "BGT60UTR", BGT60UTR_TASK_STACK_SIZE, NULL,
-                                  BGT60UTR_TASK_PRIO, &tsk_hndl)) {
-                crit_err_exit(MALLOC_ERROR);
-        }
+	if (xTaskCreate(tsk, "BGT60UTR", BGT60UTR_TASK_STACK_SIZE, NULL,
+			BGT60UTR_TASK_PRIO, NULL) != pdPASS) {
+		crit_err_exit(MALLOC_ERROR);
+	}
 }
 
 /**
@@ -212,6 +251,7 @@ static gfp_t state_init(void)
 
 	ret = xensiv_bgt60trxx_init_utr11_from_reset(&bgt60utr_dev.dev, &bgt60utr_dev.iface, false);
 	if (ret != XENSIV_BGT60TRXX_STATUS_OK) {
+		stats.init_err_cnt++;
 		msg(INF, "BGT60UTR: init_utr11_from_reset() error (%s)\n", err_str(ret));
 		return ((gfp_t) state_error);
 	}
@@ -227,11 +267,13 @@ static gfp_t state_config(void)
 
 	ret = xensiv_bgt60trxx_config(&bgt60utr_dev.dev, register_list, XENSIV_BGT60TRXX_CONF_NUM_REGS);
 	if (ret != XENSIV_BGT60TRXX_STATUS_OK) {
+		stats.cfg_err_cnt++;
 		msg(INF, "BGT60UTR: config() error (%s)\n", err_str(ret));
 		return ((gfp_t) state_error);
 	}
 	ret = xensiv_bgt60trxx_set_fifo_limit(&bgt60utr_dev.dev, NUM_SAMPLES_PER_FRAME);
 	if (ret != XENSIV_BGT60TRXX_STATUS_OK) {
+		stats.fifo_limit_err_cnt++;
 		msg(INF, "BGT60UTR: set_fifo_limit() error (%s)\n", err_str(ret));
 		return ((gfp_t) state_error);
 	}
@@ -270,11 +312,13 @@ static gfp_t state_start_test(void)
 	vTaskDelay(ms_to_os_ticks(100));
 	ret = xensiv_bgt60trxx_enable_data_test_mode(&bgt60utr_dev.dev, true);
 	if (ret != XENSIV_BGT60TRXX_STATUS_OK) {
+		stats.test_mode_err_cnt++;
 		msg(INF, "BGT60UTR: enable_data_test_mode() error (%s)\n", err_str(ret));
 		return ((gfp_t) state_error);
 	}
 	ret = xensiv_bgt60trxx_start_frame(&bgt60utr_dev.dev, true);
 	if (ret != XENSIV_BGT60TRXX_STATUS_OK) {
+		stats.start_err_cnt++;
 		msg(INF, "BGT60UTR: start_frame() error (%s)\n", err_str(ret));
 		return ((gfp_t) state_error);
 	}
@@ -292,24 +336,34 @@ static gfp_t state_wait_intr(void)
 	int32_t ret;
 
 	if (pdTRUE != xSemaphoreTake(isr_sig, ms_to_os_ticks(BGT60UTR_FIFO_INTR_TMO_MS))) {
+		stats.wait_int_tmo_cnt++;
 		msg(INF, "BGT60UTR: FIFO interrupt timeout\n");
 		return ((gfp_t) state_error);
 	}
 	ret = xensiv_bgt60trxx_get_fifo_data(&bgt60utr_dev.dev, samples, NUM_SAMPLES_PER_FRAME);
 	if (ret != XENSIV_BGT60TRXX_STATUS_OK) {
+		stats.fifo_err_cnt++;
 		msg(INF, "BGT60UTR: get_fifo_data() error (%s)\n", err_str(ret));
 		return ((gfp_t) state_error);
 	}
 	stats.fifo_read_cnt++;
 	for (int32_t sample_idx = 0; sample_idx < NUM_SAMPLES_PER_FRAME; ++sample_idx) {
 		if (test_word != samples[sample_idx]) {
+			taskENTER_CRITICAL();
 			stats.smpl_err_cnt++;
-			msg(INF, "BGT60UTR: Frame %u error: Expected: %04X Received: %04X\n", frame_idx, test_word, samples[sample_idx]);
+			stats.smpl_err_frame = frame_idx;
+			stats.smpl_err_sample = (unsigned int) sample_idx;
+			stats.smpl_err_expected = test_word;
+			stats.smpl_err_received = samples[sample_idx];
+			taskEXIT_CRITICAL();
+			msg(INF, "BGT60UTR: Frame %u sample %u error: Expected: %04X Received: %04X\n",
+			    (unsigned int) frame_idx, (unsigned int) sample_idx,
+			    (unsigned int) test_word, (unsigned int) samples[sample_idx]);
 			return ((gfp_t) state_error);
 		}
 		test_word = xensiv_bgt60trxx_get_next_test_word(test_word);
 	}
-        frame_idx++;
+	frame_idx++;
 	gpio_hal_intr_enable(bgt60utr_dev.iface.irq_cont, bgt60utr_dev.iface.irq_pin);
 	return ((gfp_t) state_wait_intr);
 }
@@ -332,7 +386,8 @@ static gfp_t state_error(void)
  */
 static void tsk(void *p)
 {
-	stmf = state_hw_reset;
+	p_stf_t stmf = state_hw_reset;
+
 	while (TRUE) {
 		stmf = (p_stf_t) (*stmf)();
 	}
@@ -387,6 +442,10 @@ int32_t xensiv_bgt60trxx_platform_spi_transfer(void *iface, uint8_t *tx_data, ui
 			   len > SPI_SHORT_TRANS_MAX_BYTES ? SPI_HAL_LONG_TRANS : SPI_HAL_SHORT_TRANS,
 			   spi_buf, (int) len, NULL, 0);
 	if (ret) {
+		taskENTER_CRITICAL();
+		stats.spi_err_cnt++;
+		stats.spi_ret = ret;
+		taskEXIT_CRITICAL();
 		return (XENSIV_BGT60TRXX_STATUS_COM_ERROR);
 	}
 	if (rx_data) {
@@ -406,15 +465,20 @@ int32_t xensiv_bgt60trxx_platform_spi_fifo_read(void *iface, uint32_t *fifo_cmd,
 		len = (sizeof(spi_buf) / 3U) * 2U;
 		crit_err_exit(BAD_PARAMETER);
 	}
-	int b_len = (int) (len + len / 2U);
+	size_t b_len = len + len / 2U;
 	memset(spi_buf, 0xFF, b_len);
-	ret = spi_hal_xfer(&((struct bgt60utr_iface *) iface)->spi, SPI_HAL_LONG_TRANS, fifo_cmd, 4, spi_buf, b_len);
+	ret = spi_hal_xfer(&((struct bgt60utr_iface *) iface)->spi,
+			   SPI_HAL_LONG_TRANS, fifo_cmd, 4, spi_buf, (int) b_len);
 	if (ret) {
+		taskENTER_CRITICAL();
+		stats.spi_err_cnt++;
+		stats.spi_ret = ret;
+		taskEXIT_CRITICAL();
 		return (XENSIV_BGT60TRXX_STATUS_COM_ERROR);
 	}
 	for (size_t i = 0, j = 0, r = 0; i < len / 2; i++) {
 		uint32_t b = spi_buf[j + 1];
-		rx_data[r++] = (uint16_t) ((spi_buf[j] << 4) | (b >> 4));
+		rx_data[r++] = (uint16_t) (((uint32_t) spi_buf[j] << 4) | (b >> 4));
 		rx_data[r++] = (uint16_t) (((b & 0x0fU) << 8) | spi_buf[j + 2]);
 		j += 3;
 	}
@@ -448,6 +512,43 @@ void xensiv_bgt60trxx_platform_assert(bool expr)
 }
 
 /**
+ * xensiv_bgt60trxx_platform_diag
+ */
+void xensiv_bgt60trxx_platform_diag(const void *iface, xensiv_bgt60trxx_diag_t event, uint8_t gsr0)
+{
+	(void) iface;
+	taskENTER_CRITICAL();
+	switch (event) {
+	case XENSIV_BGT60TRXX_DIAG_GSR0:
+		stats.gsr0_err_cnt++;
+		if (gsr0 & XENSIV_BGT60TRXX_REG_GSR0_CLK_NUM_ERR_MSK) {
+			stats.clk_err_cnt++;
+		}
+		if (gsr0 & XENSIV_BGT60TRXX_REG_GSR0_SPI_BURST_ERR_MSK) {
+			stats.burst_err_cnt++;
+		}
+		if (gsr0 & XENSIV_BGT60TRXX_REG_GSR0_FOU_ERR_MSK) {
+			stats.fou_err_cnt++;
+		}
+		stats.last_gsr0 = gsr0;
+		break;
+	case XENSIV_BGT60TRXX_DIAG_CHIP_ID:
+		stats.chip_id_err_cnt++;
+		break;
+	case XENSIV_BGT60TRXX_DIAG_MISO_MODE:
+		stats.miso_mode_err_cnt++;
+		break;
+	case XENSIV_BGT60TRXX_DIAG_READBACK:
+		stats.readback_err_cnt++;
+		break;
+	case XENSIV_BGT60TRXX_DIAG_SOFT_RESET_TIMEOUT:
+		stats.soft_rst_tmo_cnt++;
+		break;
+	}
+	taskEXIT_CRITICAL();
+}
+
+/**
  * err_str
  */
 static const char *err_str(int err)
@@ -461,12 +562,32 @@ static const char *err_str(int err)
 static void cmd_bgts(void)
 {
 	UBaseType_t pr;
+	struct bgt60utr_test_stats snapshot;
 
 	pr = uxTaskPriorityGet(NULL);
 	vTaskPrioritySet(NULL, TASK_PRIO_HIGH);
+	taskENTER_CRITICAL();
+	snapshot = stats;
+	taskEXIT_CRITICAL();
 	msg(INF, cmd_accp);
-	msg(INF, "BGT60UTR cnt: fifo_read=%u smpl_err=%u\n", stats.fifo_read_cnt, stats.smpl_err_cnt);
-	msg(INF, "BGT60UTR cnt: stm_rst=%u\n", stats.stm_rst_cnt);
+	msg(INF, "BGT60UTR cnt: fifo_read=%u smpl_err=%u\n", snapshot.fifo_read_cnt, snapshot.smpl_err_cnt);
+	msg(INF, "BGT60UTR cnt: stm_rst=%u wait_int_tmo=%u\n", snapshot.stm_rst_cnt, snapshot.wait_int_tmo_cnt);
+	msg(INF, "BGT60UTR STM err: init=%u cfg=%u fifo_limit=%u\n",
+	    snapshot.init_err_cnt, snapshot.cfg_err_cnt, snapshot.fifo_limit_err_cnt);
+	msg(INF, "BGT60UTR STM err: test_mode=%u start=%u fifo=%u\n",
+	    snapshot.test_mode_err_cnt, snapshot.start_err_cnt, snapshot.fifo_err_cnt);
+	msg(INF, "BGT60UTR SPI err: spi=%u spi_ret=%d\n", snapshot.spi_err_cnt, snapshot.spi_ret);
+	msg(INF, "BGT60UTR LL err: chip_id=%u miso_mode=%u readback=%u\n",
+	    snapshot.chip_id_err_cnt, snapshot.miso_mode_err_cnt, snapshot.readback_err_cnt);
+	msg(INF, "BGT60UTR LL err: soft_rst_tmo=%u\n", snapshot.soft_rst_tmo_cnt);
+	msg(INF, "BGT60UTR GSR0 err: total=%u clk=%u burst=%u fou=%u last=0x%02X\n",
+	    snapshot.gsr0_err_cnt, snapshot.clk_err_cnt, snapshot.burst_err_cnt,
+	    snapshot.fou_err_cnt, (unsigned int) snapshot.last_gsr0);
+	if (snapshot.smpl_err_cnt) {
+		msg(INF, "BGT60UTR last mismatch: frame=%u sample=%u exp=%04X got=%04X\n",
+		    snapshot.smpl_err_frame, snapshot.smpl_err_sample,
+		    (unsigned int) snapshot.smpl_err_expected, (unsigned int) snapshot.smpl_err_received);
+	}
 	vTaskPrioritySet(NULL, pr);
 }
 #endif

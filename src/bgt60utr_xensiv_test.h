@@ -12,12 +12,17 @@
  * @file bgt60utr_xensiv_test.h
  * @brief FreeRTOS BGT60UTR11 FIFO/LFSR data-path test via SPI and GPIO HAL.
  *
+ * Intended for digital data-path testing, not application sample delivery.
+ * Hardware verification is limited to UTR11AIP DIGITAL_ID=0x07, RF_ID=0x0c
+ * on the SAM4S standard-MISO port. See README.md for verification scope.
+ *
  * Built when BGT60UTR_SENSOR_MODE == BGT60UTR_XENSIV_TEST_MODE in sysconf.h.
  * The STM owns one sensor descriptor, one system-lifetime task and a binary
  * interrupt semaphore. It resets and configures the sensor, enables LFSR
  * data-test mode and verifies every sample read from the FIFO. The diagnostic
- * command "bgts" reports cumulative FIFO reads, sample errors and recovery
- * restarts. A communication error, FIFO interrupt timeout or sample mismatch
+ * command "bgts" reports cumulative FIFO reads, sample errors, recovery
+ * restarts and detailed STM, SPI and LL error diagnostics. A communication
+ * error, FIFO interrupt timeout or sample mismatch
  * triggers a hardware-reset recovery after the configured delay.
  *
  * @section bgt60utr_xensiv_board Board configuration (board.h)
@@ -39,7 +44,13 @@
  * The STM uses mode 0, 8-bit units, standard MISO, held CS, polling for
  * register access and DMA for FIFO bursts. IRQ is high-level triggered.
  * The board must provide SPI pinmux, idle-high CS and an output reset pin.
- * HAL SPI/GPIO backends and shared-bus arbitration must be available.
+ * HAL SPI/GPIO backends and shared-bus arbitration must be available. The IRQ
+ * priority must permit FreeRTOS FromISR API calls. The target tick conversion
+ * must satisfy the minimum-delay contract.
+ * The generated radar configuration must use ADC1 only. Compile-time checks
+ * require one RX antenna, positive chirp/sample counts and an even frame
+ * sample count not exceeding the UTR11 FIFO capacity (4096 samples). These
+ * checks do not validate the ADC selection in the register list.
  */
 
 /**
