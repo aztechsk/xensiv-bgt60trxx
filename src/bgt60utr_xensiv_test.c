@@ -430,7 +430,6 @@ int32_t xensiv_bgt60trxx_platform_spi_transfer(void *iface, uint8_t *tx_data, ui
 		crit_err_exit(BAD_PARAMETER);
 	}
 	if (len > sizeof(spi_buf)) {
-		len = sizeof(spi_buf);
 		crit_err_exit(BAD_PARAMETER);
 	}
 	if (tx_data) {
@@ -462,7 +461,6 @@ int32_t xensiv_bgt60trxx_platform_spi_fifo_read(void *iface, uint32_t *fifo_cmd,
 	int ret;
 
 	if (len > (sizeof(spi_buf) / 3U) * 2U) {
-		len = (sizeof(spi_buf) / 3U) * 2U;
 		crit_err_exit(BAD_PARAMETER);
 	}
 	size_t b_len = len + len / 2U;
