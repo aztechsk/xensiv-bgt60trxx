@@ -1,4 +1,4 @@
-/*
+/**
  * xensiv_bgt60trxx.h
  *
  * Author: Jan Rusnak.

@@ -2,13 +2,12 @@
  * bgt60utr_xensiv_test.c
  *
  * Author: Jan Rusnak.
- * (c) 2025 AZTech.
+ * (c) 2026 AZTech.
  */
 
 #include <FreeRTOS.h>
 #include <task.h>
 #include <semphr.h>
-#include <queue.h>
 #include <string.h>
 #include <gentyp.h>
 #include "sysconf.h"
@@ -60,46 +59,46 @@
 #define XENSIV_BGT60TRXX_CONF_NUM_REGS (40)
 
 static const uint32_t register_list[] = {
-    0x11c0e20UL,
-    0x3088210UL,
-    0x9e967fdUL,
-    0xb4805b4UL,
-    0xd1087ffUL,
-    0x11000000UL,
-    0x13000000UL,
-    0x15000000UL,
-    0x17d0d9e0UL,
-    0x19000000UL,
-    0x1b000000UL,
-    0x1d000000UL,
-    0x1f000960UL,
-    0x21003c51UL,
-    0x2314001fUL,
-    0x25000032UL,
-    0x2d000490UL,
-    0x3b000480UL,
-    0x49000480UL,
-    0x57000480UL,
-    0x5911be0eUL,
-    0x5b44c40aUL,
-    0x5d000000UL,
-    0x5fbf3e1eUL,
-    0x61f5208aUL,
-    0x630000a4UL,
-    0x65000252UL,
-    0x67000080UL,
-    0x69000000UL,
-    0x6b000000UL,
-    0x6d000000UL,
-    0x6f093910UL,
-    0x7f000100UL,
-    0x8f000100UL,
-    0x9f000100UL,
-    0xa10a0000UL,
-    0xad000000UL,
-    0xb7000000UL,
-    0xbf000400UL,
-    0xc1000827UL,
+	0x11c0e20UL,
+	0x3088210UL,
+	0x9e967fdUL,
+	0xb4805b4UL,
+	0xd1087ffUL,
+	0x11000000UL,
+	0x13000000UL,
+	0x15000000UL,
+	0x17d0d9e0UL,
+	0x19000000UL,
+	0x1b000000UL,
+	0x1d000000UL,
+	0x1f000960UL,
+	0x21003c51UL,
+	0x2314001fUL,
+	0x25000032UL,
+	0x2d000490UL,
+	0x3b000480UL,
+	0x49000480UL,
+	0x57000480UL,
+	0x5911be0eUL,
+	0x5b44c40aUL,
+	0x5d000000UL,
+	0x5fbf3e1eUL,
+	0x61f5208aUL,
+	0x630000a4UL,
+	0x65000252UL,
+	0x67000080UL,
+	0x69000000UL,
+	0x6b000000UL,
+	0x6d000000UL,
+	0x6f093910UL,
+	0x7f000100UL,
+	0x8f000100UL,
+	0x9f000100UL,
+	0xa10a0000UL,
+	0xad000000UL,
+	0xb7000000UL,
+	0xbf000400UL,
+	0xc1000827UL,
 };
 
 _Static_assert(sizeof(register_list) / sizeof(register_list[0]) ==
@@ -218,7 +217,7 @@ void init_bgt60utr_xensiv_test(void)
 	bgt60utr_dev.iface.rst_cont = gpio_hal_get_ctrl(BGT60UTR_RST_CONT_ID);
 	bgt60utr_dev.iface.irq_pin = BGT60UTR_IRQ_PIN_ID;
 	bgt60utr_dev.iface.irq_cont = gpio_hal_get_ctrl(BGT60UTR_IRQ_CONT_ID);
-	if (NULL == (isr_sig = xSemaphoreCreateBinary())) {
+	if ((isr_sig = xSemaphoreCreateBinary()) == NULL) {
 		crit_err_exit(MALLOC_ERROR);
 	}
 	add_command_noargs("bgts", cmd_bgts);
@@ -335,7 +334,7 @@ static gfp_t state_wait_intr(void)
 {
 	int32_t ret;
 
-	if (pdTRUE != xSemaphoreTake(isr_sig, ms_to_os_ticks(BGT60UTR_FIFO_INTR_TMO_MS))) {
+	if (xSemaphoreTake(isr_sig, ms_to_os_ticks(BGT60UTR_FIFO_INTR_TMO_MS)) != pdTRUE) {
 		stats.wait_int_tmo_cnt++;
 		msg(INF, "BGT60UTR: FIFO interrupt timeout\n");
 		return ((gfp_t) state_error);
@@ -460,13 +459,15 @@ int32_t xensiv_bgt60trxx_platform_spi_fifo_read(void *iface, uint32_t *fifo_cmd,
 {
 	int ret;
 
-	if (len > (sizeof(spi_buf) / 3U) * 2U) {
+	if (len > (sizeof(spi_buf) / XENSIV_BGT60TRXX_FIFO_WORD_SIZE_BYTES) *
+	    XENSIV_BGT60TRXX_NUM_SAMPLES_FIFO_WORD) {
 		crit_err_exit(BAD_PARAMETER);
 	}
-	size_t b_len = len + len / 2U;
+	size_t b_len = len + len / XENSIV_BGT60TRXX_NUM_SAMPLES_FIFO_WORD;
 	memset(spi_buf, 0xFF, b_len);
 	ret = spi_hal_xfer(&((struct bgt60utr_iface *) iface)->spi,
-			   SPI_HAL_LONG_TRANS, fifo_cmd, 4, spi_buf, (int) b_len);
+			   SPI_HAL_LONG_TRANS, fifo_cmd, XENSIV_BGT60TRXX_SPI_BURST_HEADER_SIZE_BYTES,
+			   spi_buf, (int) b_len);
 	if (ret) {
 		taskENTER_CRITICAL();
 		stats.spi_err_cnt++;
@@ -474,11 +475,11 @@ int32_t xensiv_bgt60trxx_platform_spi_fifo_read(void *iface, uint32_t *fifo_cmd,
 		taskEXIT_CRITICAL();
 		return (XENSIV_BGT60TRXX_STATUS_COM_ERROR);
 	}
-	for (size_t i = 0, j = 0, r = 0; i < len / 2; i++) {
+	for (size_t i = 0, j = 0, r = 0; i < len / XENSIV_BGT60TRXX_NUM_SAMPLES_FIFO_WORD; i++) {
 		uint32_t b = spi_buf[j + 1];
 		rx_data[r++] = (uint16_t) (((uint32_t) spi_buf[j] << 4) | (b >> 4));
 		rx_data[r++] = (uint16_t) (((b & 0x0fU) << 8) | spi_buf[j + 2]);
-		j += 3;
+		j += XENSIV_BGT60TRXX_FIFO_WORD_SIZE_BYTES;
 	}
 	return (XENSIV_BGT60TRXX_STATUS_OK);
 }
@@ -496,7 +497,10 @@ void xensiv_bgt60trxx_platform_delay(uint32_t ms)
  */
 uint32_t xensiv_bgt60trxx_platform_word_reverse(uint32_t x)
 {
-	return (((x & 0x000000ffU) << 24) | ((x & 0x0000ff00U) <<  8) | ((x & 0x00ff0000U) >>  8) | ((x & 0xff000000U) >> 24));
+	return (((x & 0x000000ffU) << 24) |
+		((x & 0x0000ff00U) << 8) |
+		((x & 0x00ff0000U) >> 8) |
+		((x & 0xff000000U) >> 24));
 }
 
 /**
@@ -517,7 +521,7 @@ void xensiv_bgt60trxx_platform_diag(const void *iface, xensiv_bgt60trxx_diag_t e
 	(void) iface;
 	taskENTER_CRITICAL();
 	switch (event) {
-	case XENSIV_BGT60TRXX_DIAG_GSR0:
+	case XENSIV_BGT60TRXX_DIAG_GSR0 :
 		stats.gsr0_err_cnt++;
 		if (gsr0 & XENSIV_BGT60TRXX_REG_GSR0_CLK_NUM_ERR_MSK) {
 			stats.clk_err_cnt++;
@@ -530,16 +534,16 @@ void xensiv_bgt60trxx_platform_diag(const void *iface, xensiv_bgt60trxx_diag_t e
 		}
 		stats.last_gsr0 = gsr0;
 		break;
-	case XENSIV_BGT60TRXX_DIAG_CHIP_ID:
+	case XENSIV_BGT60TRXX_DIAG_CHIP_ID :
 		stats.chip_id_err_cnt++;
 		break;
-	case XENSIV_BGT60TRXX_DIAG_MISO_MODE:
+	case XENSIV_BGT60TRXX_DIAG_MISO_MODE :
 		stats.miso_mode_err_cnt++;
 		break;
-	case XENSIV_BGT60TRXX_DIAG_READBACK:
+	case XENSIV_BGT60TRXX_DIAG_READBACK :
 		stats.readback_err_cnt++;
 		break;
-	case XENSIV_BGT60TRXX_DIAG_SOFT_RESET_TIMEOUT:
+	case XENSIV_BGT60TRXX_DIAG_SOFT_RESET_TIMEOUT :
 		stats.soft_rst_tmo_cnt++;
 		break;
 	}
@@ -588,4 +592,5 @@ static void cmd_bgts(void)
 	}
 	vTaskPrioritySet(NULL, pr);
 }
+
 #endif

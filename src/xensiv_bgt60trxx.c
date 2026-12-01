@@ -273,11 +273,12 @@ int32_t xensiv_bgt60trxx_config(xensiv_bgt60trxx_t *dev, const uint32_t *regs, u
 	uint32_t main = XENSIV_BGT60TRXX_MAIN_RESET_UTR11;
 	uint32_t sfctl = XENSIV_BGT60TRXX_SFCTL_RESET_UTR11;
 	int32_t ret;
+	bool utr11;
 
 	xensiv_bgt60trxx_platform_assert(dev != NULL && dev->iface != NULL && dev->type != NULL);
 	xensiv_bgt60trxx_platform_assert(regs != NULL);
 	xensiv_bgt60trxx_platform_assert(len > 0U);
-	bool utr11 = dev->type->device == XENSIV_DEVICE_BGT60UTR11;
+	utr11 = dev->type->device == XENSIV_DEVICE_BGT60UTR11;
 	/* Validate the entire list before changing the sensor state. */
 	for (uint32_t i = 0; i < len; i++) {
 		uint32_t reg_addr = (regs[i] & XENSIV_BGT60TRXX_SPI_REGADR_MSK) >> XENSIV_BGT60TRXX_SPI_REGADR_POS;
@@ -360,12 +361,13 @@ int32_t xensiv_bgt60trxx_set_reg_ex(const xensiv_bgt60trxx_t *dev, uint32_t reg_
 
 	uint32_t temp;
 	uint32_t response;
+	int32_t ret;
 
 	temp = (reg_addr << XENSIV_BGT60TRXX_SPI_REGADR_POS) & XENSIV_BGT60TRXX_SPI_REGADR_MSK;
 	temp |= XENSIV_BGT60TRXX_SPI_WR_OP_MSK;
 	temp |= (data << XENSIV_BGT60TRXX_SPI_DATA_POS) & XENSIV_BGT60TRXX_SPI_DATA_MSK;
 	temp = xensiv_bgt60trxx_platform_word_reverse(temp);
-	int32_t ret = xensiv_bgt60trxx_platform_spi_transfer(dev->iface, (uint8_t *) &temp,
+	ret = xensiv_bgt60trxx_platform_spi_transfer(dev->iface, (uint8_t *) &temp,
 		gsr0 != NULL ? (uint8_t *) &response : NULL, XENSIV_BGT60TRXX_SPI_REG_XFER_LEN_BYTES);
 	if ((ret == XENSIV_BGT60TRXX_STATUS_OK) && (gsr0 != NULL)) {
 		*gsr0 = ((uint8_t *) &response)[0];
@@ -391,10 +393,11 @@ int32_t xensiv_bgt60trxx_get_reg_ex(const xensiv_bgt60trxx_t *dev, uint32_t reg_
 	xensiv_bgt60trxx_platform_assert(reg_addr <= 0x7eU);
 
 	uint32_t temp;
+	int32_t ret;
 
 	temp = (reg_addr << XENSIV_BGT60TRXX_SPI_REGADR_POS) & XENSIV_BGT60TRXX_SPI_REGADR_MSK;
 	temp = xensiv_bgt60trxx_platform_word_reverse(temp);
-	int32_t ret = xensiv_bgt60trxx_platform_spi_transfer(dev->iface, (uint8_t *) &temp, (uint8_t *) data,
+	ret = xensiv_bgt60trxx_platform_spi_transfer(dev->iface, (uint8_t *) &temp, (uint8_t *) data,
 		XENSIV_BGT60TRXX_SPI_REG_XFER_LEN_BYTES);
 	if (ret == XENSIV_BGT60TRXX_STATUS_OK) {
 		if (gsr0 != NULL) {
@@ -482,7 +485,6 @@ int32_t xensiv_bgt60trxx_set_fifo_limit(const xensiv_bgt60trxx_t *dev, uint32_t 
 
 	uint32_t value = ((num_samples / XENSIV_BGT60TRXX_NUM_SAMPLES_FIFO_WORD) - 1U) <<
 		XENSIV_BGT60TRXX_REG_SFCTL_FIFO_CREF_POS;
-
 	return (update_sfctl(dev, XENSIV_BGT60TRXX_REG_SFCTL_FIFO_CREF_MSK, value));
 }
 
@@ -498,12 +500,14 @@ int32_t xensiv_bgt60trxx_get_fifo_data(const xensiv_bgt60trxx_t *dev, uint16_t *
 	xensiv_bgt60trxx_platform_assert((num_samples / XENSIV_BGT60TRXX_NUM_SAMPLES_FIFO_WORD) <=
 		dev->type->fifo_size);
 
-	/* Use unbounded FIFO bursts (NBURSTS=0); bounded mode failed on UTR11 hardware. */
-	uint32_t reg_addr = XENSIV_BGT60TRXX_SPI_BURST_MODE_CMD |
-		(dev->type->fifo_addr << XENSIV_BGT60TRXX_SPI_BURST_MODE_SADR_POS);
+	uint32_t reg_addr;
+	int32_t ret;
 
+	/* Use unbounded FIFO bursts (NBURSTS=0); bounded mode failed on UTR11 hardware. */
+	reg_addr = XENSIV_BGT60TRXX_SPI_BURST_MODE_CMD |
+		(dev->type->fifo_addr << XENSIV_BGT60TRXX_SPI_BURST_MODE_SADR_POS);
 	reg_addr = xensiv_bgt60trxx_platform_word_reverse(reg_addr);
-	int32_t ret = xensiv_bgt60trxx_platform_spi_fifo_read(dev->iface, &reg_addr, data, num_samples);
+	ret = xensiv_bgt60trxx_platform_spi_fifo_read(dev->iface, &reg_addr, data, num_samples);
 	if (ret != XENSIV_BGT60TRXX_STATUS_OK) {
 		return (ret);
 	}
@@ -581,7 +585,7 @@ int32_t xensiv_bgt60trxx_start_frame(const xensiv_bgt60trxx_t *dev, bool start)
  * check_utr11_reset_state
  */
 static int32_t check_utr11_reset_state(const xensiv_bgt60trxx_t *dev, xensiv_bgt60trxx_reset_t reset_type,
-				      bool *ready)
+				       bool *ready)
 {
 	uint32_t tmp, pm;
 	uint8_t gsr0;

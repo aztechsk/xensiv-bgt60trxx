@@ -1,8 +1,8 @@
-/*
+/**
  * bgt60utr_xensiv_test.h
  *
  * Author: Jan Rusnak.
- * (c) 2025 AZTech.
+ * (c) 2026 AZTech.
  */
 
 #ifndef BGT60UTR_XENSIV_TEST_H
